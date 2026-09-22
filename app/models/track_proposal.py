@@ -17,8 +17,10 @@ class TrackProposal(Base):
     __tablename__ = "track_proposals"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"))
-    proposed_by: Mapped[int] = mapped_column(ForeignKey("participants.id"))
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id", ondelete="CASCADE"))
+    proposed_by: Mapped[int] = mapped_column(
+        ForeignKey("participants.id", ondelete="CASCADE")
+    )
     title: Mapped[str] = mapped_column(String(200))
     artist: Mapped[str] = mapped_column(String(200))
     youtube_id: Mapped[str] = mapped_column(String(20))
