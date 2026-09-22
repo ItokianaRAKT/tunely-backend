@@ -1,10 +1,8 @@
 from tests.conftest import auth_headers, register_user
 
 
-def create_room(client, headers, username, name="Room"):
-    response = client.post(
-        "/rooms/", json={"name": name, "username": username}, headers=headers
-    )
+def create_room(client, headers, name="Room"):
+    response = client.post("/rooms/", json={"name": name}, headers=headers)
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -13,7 +11,7 @@ def test_create_room_makes_host_participant(client):
     register_user(client, "host@example.com", "host")
     headers = auth_headers(client, "host@example.com")
 
-    room = create_room(client, headers, "host")
+    room = create_room(client, headers)
     assert room["code"]
     assert room["is_active"] is True
 
@@ -28,7 +26,7 @@ def test_create_room_makes_host_participant(client):
 def test_join_and_get_room(client):
     register_user(client, "h@example.com", "h")
     host_headers = auth_headers(client, "h@example.com")
-    room = create_room(client, host_headers, "h")
+    room = create_room(client, host_headers)
 
     register_user(client, "g@example.com", "g")
     guest_headers = auth_headers(client, "g@example.com")
@@ -50,7 +48,7 @@ def test_join_unknown_room_returns_404(client):
 def test_join_twice_returns_409(client):
     register_user(client, "h2@example.com", "h2")
     host_headers = auth_headers(client, "h2@example.com")
-    room = create_room(client, host_headers, "h2")
+    room = create_room(client, host_headers)
 
     register_user(client, "g2@example.com", "g2")
     guest_headers = auth_headers(client, "g2@example.com")
@@ -61,7 +59,7 @@ def test_join_twice_returns_409(client):
 def test_propose_and_duplicate_track(client):
     register_user(client, "h3@example.com", "h3")
     headers = auth_headers(client, "h3@example.com")
-    room = create_room(client, headers, "h3")
+    room = create_room(client, headers)
 
     payload = {"title": "Escapism", "artist": "RAYE", "youtube_id": "nCvjZCPzLJ8"}
     assert client.post(f"/rooms/{room['code']}/tracks", json=payload, headers=headers).status_code == 201
@@ -75,7 +73,7 @@ def test_propose_and_duplicate_track(client):
 def test_propose_requires_membership(client):
     register_user(client, "h4@example.com", "h4")
     headers = auth_headers(client, "h4@example.com")
-    room = create_room(client, headers, "h4")
+    room = create_room(client, headers)
 
     register_user(client, "outsider@example.com", "outsider")
     outsider = auth_headers(client, "outsider@example.com")
@@ -90,7 +88,7 @@ def test_propose_requires_membership(client):
 def test_like_unlike_and_queue_order(client):
     register_user(client, "h5@example.com", "h5")
     headers = auth_headers(client, "h5@example.com")
-    room = create_room(client, headers, "h5")
+    room = create_room(client, headers)
 
     t1 = client.post(
         f"/rooms/{room['code']}/tracks",
@@ -132,7 +130,7 @@ def test_like_unlike_and_queue_order(client):
 def test_remove_track_restrictions(client):
     register_user(client, "r1@example.com", "r1")
     headers = auth_headers(client, "r1@example.com")
-    room = create_room(client, headers, "r1")
+    room = create_room(client, headers)
 
     register_user(client, "r2@example.com", "r2")
     other = auth_headers(client, "r2@example.com")
@@ -161,7 +159,7 @@ def test_remove_track_restrictions(client):
 def test_skip_to_next_and_current_track(client):
     register_user(client, "s1@example.com", "s1")
     host_headers = auth_headers(client, "s1@example.com")
-    room = create_room(client, host_headers, "s1")
+    room = create_room(client, host_headers)
 
     track = client.post(
         f"/rooms/{room['code']}/tracks",
@@ -182,7 +180,7 @@ def test_skip_to_next_and_current_track(client):
 def test_guest_cannot_skip(client):
     register_user(client, "h6@example.com", "h6")
     host_headers = auth_headers(client, "h6@example.com")
-    room = create_room(client, host_headers, "h6")
+    room = create_room(client, host_headers)
 
     register_user(client, "g6@example.com", "g6")
     guest_headers = auth_headers(client, "g6@example.com")
@@ -196,7 +194,7 @@ def test_guest_cannot_skip(client):
 def test_skip_empty_queue_clears_current(client):
     register_user(client, "h7@example.com", "h7")
     host_headers = auth_headers(client, "h7@example.com")
-    room = create_room(client, host_headers, "h7")
+    room = create_room(client, host_headers)
 
     response = client.post(f"/rooms/{room['code']}/current/next", headers=host_headers)
     assert response.status_code == 200
@@ -206,7 +204,7 @@ def test_skip_empty_queue_clears_current(client):
 def test_delete_room_only_for_host(client):
     register_user(client, "h8@example.com", "h8")
     host_headers = auth_headers(client, "h8@example.com")
-    room = create_room(client, host_headers, "h8")
+    room = create_room(client, host_headers)
 
     register_user(client, "g8@example.com", "g8")
     guest_headers = auth_headers(client, "g8@example.com")

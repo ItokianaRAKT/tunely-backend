@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class TrackBase(BaseModel):
@@ -14,8 +14,7 @@ class TrackCreate(TrackBase):
 class Track(TrackBase):
     id: int
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PlaylistCreate(BaseModel):
@@ -29,5 +28,4 @@ class Playlist(BaseModel):
     description: str | None = None
     tracks: list[Track] = []
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
