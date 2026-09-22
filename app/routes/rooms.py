@@ -17,6 +17,7 @@ from app.schemas.track_proposal import TrackProposalCreate, TrackProposal as Tra
 from app.schemas.vote import VoteResponse
 from app.services.player import skip_to_next
 from app.services.queue import get_queue
+from app.routes.ws import manager
 
 router = APIRouter(
     prefix="/rooms",
@@ -104,7 +105,7 @@ def get_room(
 
 
 @router.delete("/{code}")
-def delete_room(
+async def delete_room(
     code: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -120,11 +121,21 @@ def delete_room(
     db.flush()
     db.delete(room)
     db.commit()
+    await manager.broadcast(code, "room_closed", {"code": code})
     return {"message": "Room deleted", "code": code}
 
 
+def queue_payload(db: Session, room_id: int) -> dict:
+    return {
+        "tracks": [
+            {"id": t.id, "title": t.title, "vote_count": t.vote_count}
+            for t in get_queue(db, room_id)
+        ]
+    }
+
+
 @router.post("/{code}/join", response_model=ParticipantSchema, status_code=201)
-def join_room(
+async def join_room(
     code: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -150,6 +161,10 @@ def join_room(
     db.add(participant)
     db.commit()
     db.refresh(participant)
+    await manager.broadcast(code, "participant_joined", {
+        "username": participant.username,
+        "role": participant.role,
+    })
     return participant
 
 
@@ -167,7 +182,7 @@ def get_room_tracks(
 
 
 @router.post("/{code}/tracks", response_model=TrackProposalSchema, status_code=201)
-def propose_track(
+async def propose_track(
     code: str,
     track: TrackProposalCreate,
     db: Session = Depends(get_db),
@@ -198,11 +213,19 @@ def propose_track(
     db.add(proposal)
     db.commit()
     db.refresh(proposal)
+    await manager.broadcast(code, "track_added", {
+        "id": proposal.id,
+        "title": proposal.title,
+        "artist": proposal.artist,
+        "youtube_id": proposal.youtube_id,
+        "vote_count": proposal.vote_count,
+        "proposed_by": current_user.username,
+    })
     return proposal
 
 
 @router.delete("/{code}/tracks/{track_id}")
-def remove_track(
+async def remove_track(
     code: str,
     track_id: int,
     db: Session = Depends(get_db),
@@ -226,17 +249,19 @@ def remove_track(
 
     db.delete(proposal)
     db.commit()
+    await manager.broadcast(code, "track_removed", {"track_id": track_id})
     return {"message": "Track removed", "track_id": track_id}
 
 
 @router.post("/{code}/tracks/{track_id}/like", response_model=VoteResponse)
-def like_track(
+async def like_track(
     code: str,
     track_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     participant = get_current_participant(code, current_user, db)
+    room = get_room_by_code(code, db)
 
     proposal = db.scalar(
         select(TrackProposal)
@@ -259,17 +284,24 @@ def like_track(
     db.add(vote)
     proposal.vote_count += 1
     db.commit()
+    await manager.broadcast(code, "vote_changed", {
+        "track_id": track_id,
+        "vote_count": proposal.vote_count,
+        "username": current_user.username,
+    })
+    await manager.broadcast(code, "queue_updated", queue_payload(db, room.id))
     return VoteResponse(message="Liked", vote_count=proposal.vote_count)
 
 
 @router.delete("/{code}/tracks/{track_id}/like", response_model=VoteResponse)
-def unlike_track(
+async def unlike_track(
     code: str,
     track_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     participant = get_current_participant(code, current_user, db)
+    room = get_room_by_code(code, db)
 
     vote = db.scalar(
         select(Vote)
@@ -286,6 +318,12 @@ def unlike_track(
     proposal.vote_count -= 1
     db.delete(vote)
     db.commit()
+    await manager.broadcast(code, "vote_changed", {
+        "track_id": track_id,
+        "vote_count": proposal.vote_count,
+        "username": current_user.username,
+    })
+    await manager.broadcast(code, "queue_updated", queue_payload(db, room.id))
     return VoteResponse(message="Unliked", vote_count=proposal.vote_count)
 
 
@@ -319,7 +357,7 @@ def get_current_track(
 
 
 @router.post("/{code}/current/next")
-def skip_to_next_track(
+async def skip_to_next_track(
     code: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -332,6 +370,13 @@ def skip_to_next_track(
     room = get_room_by_code(code, db)
 
     next_track = skip_to_next(db, room)
+
+    await manager.broadcast(code, "current_track_changed", {
+        "id": room.current_track_id,
+        "title": next_track.title if next_track else None,
+        "artist": next_track.artist if next_track else None,
+        "youtube_id": next_track.youtube_id if next_track else None,
+    })
 
     if next_track:
         return {
