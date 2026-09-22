@@ -1,33 +1,26 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class Participant(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     username: str
     role: str
 
-    class Config:
-        from_attributes = True
-
 
 class RoomCreate(BaseModel):
     name: str
-    username: str
-
-
-class RoomJoin(BaseModel):
-    username: str
 
 
 class Room(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     name: str
     code: str
     is_active: bool
     created_by: int | None = None
-
-    class Config:
-        from_attributes = True
 
 
 class RoomDetail(Room):

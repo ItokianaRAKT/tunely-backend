@@ -15,6 +15,8 @@ from app.models.vote import Vote
 from app.schemas.room import RoomCreate, Room as RoomSchema, RoomDetail, Participant as ParticipantSchema
 from app.schemas.track_proposal import TrackProposalCreate, TrackProposal as TrackProposalSchema
 from app.schemas.vote import VoteResponse
+from app.services.player import skip_to_next
+from app.services.queue import get_queue
 
 router = APIRouter(
     prefix="/rooms",
@@ -85,9 +87,8 @@ def get_room(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    participant = get_current_participant(code, current_user, db)
-
     room = get_room_by_code(code, db)
+    get_current_participant(code, current_user, db)
     participants = db.scalars(
         select(Participant).where(Participant.room_id == room.id)
     ).all()
@@ -161,12 +162,7 @@ def get_room_tracks(
     get_current_participant(code, current_user, db)
 
     room = get_room_by_code(code, db)
-    tracks = db.scalars(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.status == "queued")
-        .order_by(TrackProposal.vote_count.desc(), TrackProposal.created_at.asc())
-    ).all()
+    tracks = get_queue(db, room.id)
     return tracks
 
 
@@ -323,7 +319,7 @@ def get_current_track(
 
 
 @router.post("/{code}/current/next")
-def skip_to_next(
+def skip_to_next_track(
     code: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -335,31 +331,9 @@ def skip_to_next(
 
     room = get_room_by_code(code, db)
 
-    if room.current_track_id:
-        current = db.scalar(
-            select(TrackProposal).where(TrackProposal.id == room.current_track_id)
-        )
-        if current:
-            current.status = "played"
+    next_track = skip_to_next(db, room)
 
-    queue = db.scalars(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.status == "queued")
-        .order_by(TrackProposal.vote_count.desc(), TrackProposal.created_at.asc())
-    ).all()
-
-    next_track = None
-    if queue:
-        next_track = queue[0]
-        next_track.status = "playing"
-        room.current_track_id = next_track.id
-    else:
-        room.current_track_id = None
-
-    db.commit()
-
-    if room.current_track_id:
+    if next_track:
         return {
             "message": "Skipped to next track",
             "track": {

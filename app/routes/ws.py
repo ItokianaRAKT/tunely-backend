@@ -12,6 +12,8 @@ from app.models.room import Room
 from app.models.participant import Participant
 from app.models.track_proposal import TrackProposal
 from app.models.user import User
+from app.services.player import skip_to_next
+from app.services.queue import get_queue
 
 
 router = APIRouter()
@@ -151,12 +153,7 @@ async def handle_like(code: str, username: str, data: dict, db: Session):
     proposal.vote_count += 1
     db.commit()
 
-    queue = db.scalars(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.status == "queued")
-        .order_by(TrackProposal.vote_count.desc(), TrackProposal.created_at.asc())
-    ).all()
+    queue = get_queue(db, room.id)
 
     await manager.broadcast(code, "vote_changed", {
         "track_id": track_id,
@@ -194,12 +191,7 @@ async def handle_unlike(code: str, username: str, data: dict, db: Session):
     db.delete(vote)
     db.commit()
 
-    queue = db.scalars(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.status == "queued")
-        .order_by(TrackProposal.vote_count.desc(), TrackProposal.created_at.asc())
-    ).all()
+    queue = get_queue(db, room.id)
 
     await manager.broadcast(code, "vote_changed", {
         "track_id": track_id,
@@ -261,33 +253,11 @@ async def handle_skip(code: str, username: str, db: Session):
     if participant.role != "host":
         return
 
-    if room.current_track_id:
-        current = db.scalar(
-            select(TrackProposal).where(TrackProposal.id == room.current_track_id)
-        )
-        if current:
-            current.status = "played"
-
-    queue = db.scalars(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.status == "queued")
-        .order_by(TrackProposal.vote_count.desc(), TrackProposal.created_at.asc())
-    ).all()
-
-    next_track = None
-    if queue:
-        next_track = queue[0]
-        next_track.status = "playing"
-        room.current_track_id = next_track.id
-    else:
-        room.current_track_id = None
-
-    db.commit()
+    next_track = skip_to_next(db, room)
 
     await manager.broadcast(code, "current_track_changed", {
         "id": room.current_track_id,
-        "title": next_track.title if room.current_track_id else None,
-        "artist": next_track.artist if room.current_track_id else None,
-        "youtube_id": next_track.youtube_id if room.current_track_id else None,
+        "title": next_track.title if next_track else None,
+        "artist": next_track.artist if next_track else None,
+        "youtube_id": next_track.youtube_id if next_track else None,
     })
