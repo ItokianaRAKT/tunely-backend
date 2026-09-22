@@ -10,7 +10,9 @@ Real-time collaborative playlist API. Create rooms, share YouTube links, propose
 - **PostgreSQL** — database
 - **psycopg 3** — PostgreSQL driver
 - **Pydantic v2** — data validation
+- **python-jose + bcrypt** — JWT auth
 - **Uvicorn** — ASGI server
+- **WebSockets** — real-time room events
 
 ## Prerequisites
 
@@ -35,29 +37,45 @@ pip install -r requirements.txt
 
 # Configure environment variables
 cp .env.example .env
-# Edit .env with your PostgreSQL credentials
+# Edit .env with your PostgreSQL credentials and JWT secret
 ```
 
 ## Environment Variables
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `DATABASE_USER` | PostgreSQL user | — |
-| `DATABASE_PASSWORD` | PostgreSQL password | — |
-| `DATABASE_HOST` | Database host | `localhost` |
-| `DATABASE_PORT` | PostgreSQL port | `5432` |
-| `DATABASE_NAME` | Database name | `tunely` |
+| Variable | Description | Required | Default |
+|----------|-------------|----------|---------|
+| `DATABASE_USER` | PostgreSQL user | yes | — |
+| `DATABASE_PASSWORD` | PostgreSQL password | yes | — |
+| `DATABASE_HOST` | Database host | no | `localhost` |
+| `DATABASE_PORT` | PostgreSQL port | no | `5432` |
+| `DATABASE_NAME` | Database name | no | `tunely` |
+| `DATABASE_URL` | Full SQLAlchemy URL override (skips the fields above) | no | — |
+| `JWT_SECRET_KEY` | Secret used to sign JWTs | yes (production) | insecure default (refused when `APP_ENV=production`) |
+| `APP_ENV` | Runtime environment (`production` triggers strict checks) | no | — |
+| `CORS_ORIGINS` | Comma-separated allowed CORS origins (`*` for development) | no | `*` |
+
+Generate a strong JWT secret with:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
 
 ## Database
 
-Create the PostgreSQL database then initialize the tables:
+Two equivalent ways to initialize the schema. Use only one of them.
 
 ```bash
-# Create the database (if it doesn't exist)
-createdb -U your_user tunely
+# Option A — reset script (drops, re-creates and seeds the database)
+./scripts/init_db.sh
 
-# Initialize the tables
+# Option B — create tables only (no seed), via the ORM
 python -m app.init_db
+```
+
+To create the database manually first:
+
+```bash
+createdb -U your_user tunely
 ```
 
 ## Running
@@ -74,7 +92,26 @@ The API is available at `http://127.0.0.1:8000`.
 
 Interactive documentation is available at `http://127.0.0.1:8000/docs` (Swagger UI) or `http://127.0.0.1:8000/redoc` (ReDoc).
 
+## Testing
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Tests run against a temporary SQLite database and need no PostgreSQL instance.
+
 ## Endpoints
+
+All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` + `/auth/login`.
+
+### Auth
+
+| Method | Endpoint | Description | Status |
+|--------|----------|-------------|--------|
+| `POST` | `/auth/register` | Create a user (`email`, `username`, `password`) | `201` / `409` |
+| `POST` | `/auth/login` | Login with `email` + `password`, returns JWT | `200` / `401` |
+| `GET` | `/auth/me` | Current user | `200` / `401` |
 
 ### Playlists
 
@@ -84,33 +121,67 @@ Interactive documentation is available at `http://127.0.0.1:8000/docs` (Swagger 
 | `GET` | `/playlists/{id}` | Get a playlist by ID | `200` / `404` |
 | `POST` | `/playlists/` | Create a playlist | `201` |
 | `DELETE` | `/playlists/{id}` | Delete a playlist | `200` / `404` |
-
-### Tracks
-
-| Method | Endpoint | Description | Status |
-|--------|----------|-------------|--------|
 | `GET` | `/playlists/{id}/tracks` | Get tracks of a playlist (ordered by position) | `200` / `404` |
 | `POST` | `/playlists/{id}/tracks` | Add a track to a playlist | `201` / `404` / `409` |
 | `DELETE` | `/playlists/{id}/tracks/{track_id}` | Remove a track from a playlist | `200` / `404` |
 
-### Request Examples
+### Rooms & Queue
+
+| Method | Endpoint | Description | Status |
+|--------|----------|-------------|--------|
+| `POST` | `/rooms/` | Create a room; creator becomes the host. Returns a 6-char code | `201` |
+| `GET` | `/rooms/{code}` | Room details + participants | `200` / `403` / `404` |
+| `DELETE` | `/rooms/{code}` | Delete a room (host only) | `200` / `403` / `404` |
+| `POST` | `/rooms/{code}/join` | Join a room | `201` / `400` / `404` / `409` |
+| `GET` | `/rooms/{code}/tracks` | Queue sorted by votes, then age | `200` / `403` / `404` |
+| `POST` | `/rooms/{code}/tracks` | Propose a track | `201` / `403` / `404` / `409` |
+| `DELETE` | `/rooms/{code}/tracks/{track_id}` | Remove a queued track (proposer only, no votes) | `200` / `403` / `400` / `404` |
+| `POST` | `/rooms/{code}/tracks/{track_id}/like` | Vote for a track | `200` / `403` / `404` / `409` |
+| `DELETE` | `/rooms/{code}/tracks/{track_id}/like` | Remove a vote | `200` / `403` / `404` |
+| `GET` | `/rooms/{code}/current` | Currently playing track | `200` / `403` / `404` |
+| `POST` | `/rooms/{code}/current/next` | Skip to next track (host only) | `200` / `403` / `404` |
+
+### WebSocket
+
+| Endpoint | Description |
+|----------|-------------|
+| `WS /rooms/{code}/ws?token=<jwt>` | Room event stream. Requires a room participant token |
+
+Incoming events: `propose_track`, `like`, `unlike`, `skip`.
+
+Outgoing events: `participant_joined`, `participant_left`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`.
+
+The same outgoing events are emitted when the equivalent actions are performed over REST.
+
+## Request Examples
 
 ```bash
-# Create a playlist
-curl -X POST http://localhost:8000/playlists/ \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Chill evening", "description": "Relaxed vibes"}'
+BASE=http://localhost:8000
 
-# Add a track
-curl -X POST http://localhost:8000/playlists/1/tracks \
+# Register + login
+curl -X POST $BASE/auth/register -H "Content-Type: application/json" \
+  -d '{"email": "bob@example.com", "username": "bob", "password": "password123"}'
+TOKEN=$(curl -s -X POST $BASE/auth/login -H "Content-Type: application/json" \
+  -d '{"email": "bob@example.com", "password": "password123"}' | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+
+# Create a room and join it
+CODE=$(curl -s -X POST $BASE/rooms/ -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"name": "Chill"}' | python -c "import sys,json;print(json.load(sys.stdin)['code'])")
+curl -X POST $BASE/rooms/$CODE/join -H "Authorization: Bearer $TOKEN"
+
+# Propose and like a track
+curl -X POST $BASE/rooms/$CODE/tracks -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"title": "Daylight", "artist": "David Kushner", "youtube_id": "MoN9ql6Yymw"}'
+TRACK_ID=1
+curl -X POST $BASE/rooms/$CODE/tracks/$TRACK_ID/like -H "Authorization: Bearer $TOKEN"
 
-# Get tracks of a playlist
-curl http://localhost:8000/playlists/1/tracks
-
-# Remove a track
-curl -X DELETE http://localhost:8000/playlists/1/tracks/1
+# Playlists
+curl -X POST $BASE/playlists/ -H "Content-Type: application/json" \
+  -d '{"name": "Chill evening", "description": "Relaxed vibes"}'
+curl -X POST $BASE/playlists/1/tracks -H "Content-Type: application/json" \
+  -d '{"title": "Escapism", "artist": "RAYE", "youtube_id": "nCvjZCPzLJ8"}'
+curl $BASE/playlists/1/tracks
 ```
 
 ## Project Structure
@@ -118,23 +189,27 @@ curl -X DELETE http://localhost:8000/playlists/1/tracks/1
 ```
 tunely-api/
 ├── app/
-│   ├── __init__.py
-│   ├── main.py              # FastAPI entry point
+│   ├── main.py              # FastAPI entry point (routers, CORS)
 │   ├── database.py          # DB config + session
-│   ├── init_db.py           # Table initialization
-│   ├── models/
-│   │   ├── __init__.py
-│   │   ├── playlist.py      # Playlist model
-│   │   ├── track.py         # Track model
-│   │   └── playlist_track.py # Junction table (many-to-many)
+│   ├── auth.py              # JWT settings + env guards
+│   ├── deps.py              # bcrypt helpers, JWT creation, get_current_user
+│   ├── init_db.py           # Table initialization (ORM)
+│   ├── models/              # SQLAlchemy models (8 tables)
 │   ├── routes/
-│   │   ├── __init__.py
-│   │   └── playlists.py     # Playlist + track CRUD routes
-│   └── schemas/
-│       ├── __init__.py
-│       └── playlist.py      # Pydantic schemas (request/response)
-├── .env.example             # Environment variables template
-├── .gitignore
+│   │   ├── auth.py          # register / login / me
+│   │   ├── playlists.py     # playlist + track CRUD
+│   │   ├── rooms.py         # rooms, queue, votes, skip
+│   │   └── ws.py            # WebSocket manager + handlers
+│   ├── schemas/             # Pydantic request/response models
+│   └── services/
+│       ├── queue.py         # Queue sorting + duplicate checks
+│       └── player.py        # Skip-to-next logic
+├── scripts/
+│   ├── init_db.sh           # Reset script (drop + create + schema + seed)
+│   ├── schema.sql           # SQL schema (all 8 tables)
+│   └── seed.sql             # Sample user, playlists and tracks
+├── tests/                   # pytest suite (SQLite)
 ├── requirements.txt
+├── requirements-dev.txt
 └── README.md
 ```
