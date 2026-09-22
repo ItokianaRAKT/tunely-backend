@@ -55,6 +55,16 @@ def test_add_duplicate_track_returns_409(client):
     assert client.post(f"/playlists/{playlist_id}/tracks", json=payload).status_code == 409
 
 
+def test_cors_header_present_for_origin(client):
+    created = client.post(
+        "/playlists/",
+        json={"name": "Cors"},
+        headers={"Origin": "http://localhost:3000"},
+    )
+    assert created.status_code == 201
+    assert created.headers.get("access-control-allow-origin")
+
+
 def test_remove_track_keeps_positions_contiguous(client):
     playlist_id = client.post("/playlists/", json={"name": "Order"}).json()["id"]
     ids = []
