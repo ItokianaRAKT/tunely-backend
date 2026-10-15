@@ -156,6 +156,68 @@ def test_remove_track_restrictions(client):
     ).status_code == 403
 
 
+def setup_removal_room(client, users):
+    register_user(client, f"{users[0]}@example.com", users[0])
+    headers = auth_headers(client, f"{users[0]}@example.com")
+    room = create_room(client, headers)
+
+    all_headers = [headers]
+    for name in users[1:]:
+        register_user(client, f"{name}@example.com", name)
+        extra = auth_headers(client, f"{name}@example.com")
+        client.post(f"/rooms/{room['code']}/join", headers=extra)
+        all_headers.append(extra)
+
+    track = client.post(
+        f"/rooms/{room['code']}/tracks",
+        json={"title": "T", "artist": "A", "youtube_id": "666666"},
+        headers=all_headers[0],
+    ).json()
+    return room["code"], all_headers, track
+
+
+def test_remove_track_allowed_with_only_dislikes(client):
+    code, headers, track = setup_removal_room(client, ["dr1", "dr2"])
+
+    client.post(f"/rooms/{code}/tracks/{track['id']}/dislike", headers=headers[0])
+    client.post(f"/rooms/{code}/tracks/{track['id']}/dislike", headers=headers[1])
+
+    queue = client.get(f"/rooms/{code}/tracks", headers=headers[0]).json()
+    assert queue[0]["vote_count"] == -2
+
+    removed = client.delete(f"/rooms/{code}/tracks/{track['id']}", headers=headers[0])
+    assert removed.status_code == 200
+
+
+def test_remove_track_blocked_when_score_is_zero_but_like_exists(client):
+    code, headers, track = setup_removal_room(client, ["dr3", "dr4"])
+
+    client.post(f"/rooms/{code}/tracks/{track['id']}/like", headers=headers[0])
+    client.post(f"/rooms/{code}/tracks/{track['id']}/dislike", headers=headers[1])
+
+    queue = client.get(f"/rooms/{code}/tracks", headers=headers[0]).json()
+    assert queue[0]["vote_count"] == 0
+
+    assert client.delete(
+        f"/rooms/{code}/tracks/{track['id']}", headers=headers[0]
+    ).status_code == 400
+
+
+def test_remove_track_blocked_when_score_is_negative_but_like_exists(client):
+    code, headers, track = setup_removal_room(client, ["dr5", "dr6", "dr7"])
+
+    client.post(f"/rooms/{code}/tracks/{track['id']}/like", headers=headers[0])
+    client.post(f"/rooms/{code}/tracks/{track['id']}/dislike", headers=headers[1])
+    client.post(f"/rooms/{code}/tracks/{track['id']}/dislike", headers=headers[2])
+
+    queue = client.get(f"/rooms/{code}/tracks", headers=headers[0]).json()
+    assert queue[0]["vote_count"] == -1
+
+    assert client.delete(
+        f"/rooms/{code}/tracks/{track['id']}", headers=headers[0]
+    ).status_code == 400
+
+
 def test_skip_to_next_and_current_track(client):
     register_user(client, "s1@example.com", "s1")
     host_headers = auth_headers(client, "s1@example.com")
