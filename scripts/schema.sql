@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS votes (
     id SERIAL PRIMARY KEY,
     proposal_id INTEGER NOT NULL REFERENCES track_proposals(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+    value INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE(proposal_id, user_id)
 );
