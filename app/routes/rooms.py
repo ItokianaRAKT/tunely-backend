@@ -244,8 +244,15 @@ async def remove_track(
     if proposal.proposed_by != participant.id:
         raise HTTPException(status_code=403, detail="Only the proposer can remove this track")
 
-    if proposal.vote_count > 0:
-        raise HTTPException(status_code=400, detail="Cannot remove a track that has votes")
+    has_like = db.scalar(
+        select(Vote)
+        .where(Vote.proposal_id == proposal.id)
+        .where(Vote.value == 1)
+    )
+    if has_like:
+        raise HTTPException(
+            status_code=400, detail="Cannot remove a track that has been liked"
+        )
 
     db.delete(proposal)
     db.commit()
