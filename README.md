@@ -135,7 +135,7 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 | `POST` | `/rooms/{code}/join` | Join a room | `201` / `400` / `404` / `409` |
 | `GET` | `/rooms/{code}/tracks` | Queue sorted by votes, then age | `200` / `403` / `404` |
 | `POST` | `/rooms/{code}/tracks` | Propose a track | `201` / `403` / `404` / `409` |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}` | Remove a queued track (proposer only, no votes) | `200` / `403` / `400` / `404` |
+| `DELETE` | `/rooms/{code}/tracks/{track_id}` | Remove a queued track (proposer only, blocked once it has been liked) | `200` / `403` / `400` / `404` |
 | `POST` | `/rooms/{code}/tracks/{track_id}/like` | Upvote a track (+1) | `200` / `403` / `404` / `409` |
 | `DELETE` | `/rooms/{code}/tracks/{track_id}/like` | Remove an upvote | `200` / `403` / `404` |
 | `POST` | `/rooms/{code}/tracks/{track_id}/dislike` | Downvote a track (-1) | `200` / `403` / `404` / `409` |
