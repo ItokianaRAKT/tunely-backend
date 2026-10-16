@@ -13,6 +13,10 @@ class RoomCreate(BaseModel):
     name: str
 
 
+class HostTransfer(BaseModel):
+    username: str
+
+
 class Room(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

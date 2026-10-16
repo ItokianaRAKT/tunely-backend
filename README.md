@@ -133,6 +133,8 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 | `GET` | `/rooms/{code}` | Room details + participants | `200` / `403` / `404` |
 | `DELETE` | `/rooms/{code}` | Delete a room (host only) | `200` / `403` / `404` |
 | `POST` | `/rooms/{code}/join` | Join a room | `201` / `400` / `404` / `409` |
+| `POST` | `/rooms/{code}/leave` | Leave the room (the host must transfer the role first) | `200` / `400` / `403` / `404` |
+| `POST` | `/rooms/{code}/transfer` | Transfer the host role to another participant (host only, keeps a single host) | `200` / `400` / `403` / `404` |
 | `GET` | `/rooms/{code}/tracks` | Queue sorted by votes, then age | `200` / `403` / `404` |
 | `POST` | `/rooms/{code}/tracks` | Propose a track | `201` / `403` / `404` / `409` |
 | `DELETE` | `/rooms/{code}/tracks/{track_id}` | Remove a queued track (proposer only, blocked once it has been liked) | `200` / `403` / `400` / `404` |
@@ -151,7 +153,7 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 
 Incoming events: `propose_track`, `like`, `unlike`, `dislike`, `undislike`, `skip`.
 
-Outgoing events: `participant_joined`, `participant_left`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`.
+Outgoing events: `participant_joined`, `participant_left`, `host_transferred`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`.
 
 The same outgoing events are emitted when the equivalent actions are performed over REST.
 
