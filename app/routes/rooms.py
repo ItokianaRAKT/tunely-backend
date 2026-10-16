@@ -244,13 +244,108 @@ async def remove_track(
     if proposal.proposed_by != participant.id:
         raise HTTPException(status_code=403, detail="Only the proposer can remove this track")
 
-    if proposal.vote_count > 0:
-        raise HTTPException(status_code=400, detail="Cannot remove a track that has votes")
+    has_like = db.scalar(
+        select(Vote)
+        .where(Vote.proposal_id == proposal.id)
+        .where(Vote.value == 1)
+    )
+    if has_like:
+        raise HTTPException(
+            status_code=400, detail="Cannot remove a track that has been liked"
+        )
 
     db.delete(proposal)
     db.commit()
     await manager.broadcast(code, "track_removed", {"track_id": track_id})
     return {"message": "Track removed", "track_id": track_id}
+
+
+def get_queued_proposal(db: Session, participant: Participant, track_id: int) -> TrackProposal:
+    proposal = db.scalar(
+        select(TrackProposal)
+        .where(TrackProposal.id == track_id)
+        .where(TrackProposal.room_id == participant.room_id)
+        .where(TrackProposal.status == "queued")
+    )
+    if not proposal:
+        raise HTTPException(status_code=404, detail="Track not found in queue")
+    return proposal
+
+
+def get_participant_vote(db: Session, participant: Participant, track_id: int) -> Vote | None:
+    return db.scalar(
+        select(Vote)
+        .where(Vote.proposal_id == track_id)
+        .where(Vote.user_id == participant.id)
+    )
+
+
+async def set_vote(
+    db: Session,
+    code: str,
+    participant: Participant,
+    username: str,
+    track_id: int,
+    value: int,
+) -> int:
+    proposal = get_queued_proposal(db, participant, track_id)
+
+    vote = get_participant_vote(db, participant, track_id)
+    if vote:
+        if vote.value == value:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Already liked this track"
+                    if value == 1
+                    else "Already disliked this track"
+                ),
+            )
+        proposal.vote_count += 2 * value
+        vote.value = value
+    else:
+        db.add(Vote(proposal_id=track_id, user_id=participant.id, value=value))
+        proposal.vote_count += value
+    db.commit()
+
+    await manager.broadcast(code, "vote_changed", {
+        "track_id": track_id,
+        "vote_count": proposal.vote_count,
+        "value": value,
+        "username": username,
+    })
+    await manager.broadcast(code, "queue_updated", queue_payload(db, proposal.room_id))
+    return proposal.vote_count
+
+
+async def clear_vote(
+    db: Session,
+    code: str,
+    participant: Participant,
+    username: str,
+    track_id: int,
+    value: int,
+) -> int:
+    vote = get_participant_vote(db, participant, track_id)
+    if not vote or vote.value != value:
+        raise HTTPException(
+            status_code=404,
+            detail="Like not found" if value == 1 else "Dislike not found",
+        )
+
+    proposal = db.scalar(select(TrackProposal).where(TrackProposal.id == track_id))
+    proposal.vote_count -= value
+    db.delete(vote)
+    db.commit()
+
+    await manager.broadcast(code, "vote_changed", {
+        "track_id": track_id,
+        "vote_count": proposal.vote_count,
+        "value": value,
+        "username": username,
+    })
+    await manager.broadcast(code, "queue_updated", queue_payload(db, proposal.room_id))
+    return proposal.vote_count
 
 
 @router.post("/{code}/tracks/{track_id}/like", response_model=VoteResponse)
@@ -261,36 +356,8 @@ async def like_track(
     current_user: User = Depends(get_current_user),
 ):
     participant = get_current_participant(code, current_user, db)
-    room = get_room_by_code(code, db)
-
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-        .where(TrackProposal.room_id == participant.room_id)
-        .where(TrackProposal.status == "queued")
-    )
-    if not proposal:
-        raise HTTPException(status_code=404, detail="Track not found in queue")
-
-    existing_vote = db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == track_id)
-        .where(Vote.user_id == participant.id)
-    )
-    if existing_vote:
-        raise HTTPException(status_code=409, detail="Already liked this track")
-
-    vote = Vote(proposal_id=track_id, user_id=participant.id)
-    db.add(vote)
-    proposal.vote_count += 1
-    db.commit()
-    await manager.broadcast(code, "vote_changed", {
-        "track_id": track_id,
-        "vote_count": proposal.vote_count,
-        "username": current_user.username,
-    })
-    await manager.broadcast(code, "queue_updated", queue_payload(db, room.id))
-    return VoteResponse(message="Liked", vote_count=proposal.vote_count)
+    vote_count = await set_vote(db, code, participant, current_user.username, track_id, 1)
+    return VoteResponse(message="Liked", vote_count=vote_count)
 
 
 @router.delete("/{code}/tracks/{track_id}/like", response_model=VoteResponse)
@@ -301,30 +368,32 @@ async def unlike_track(
     current_user: User = Depends(get_current_user),
 ):
     participant = get_current_participant(code, current_user, db)
-    room = get_room_by_code(code, db)
+    vote_count = await clear_vote(db, code, participant, current_user.username, track_id, 1)
+    return VoteResponse(message="Unliked", vote_count=vote_count)
 
-    vote = db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == track_id)
-        .where(Vote.user_id == participant.id)
-    )
-    if not vote:
-        raise HTTPException(status_code=404, detail="Like not found")
 
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-    )
-    proposal.vote_count -= 1
-    db.delete(vote)
-    db.commit()
-    await manager.broadcast(code, "vote_changed", {
-        "track_id": track_id,
-        "vote_count": proposal.vote_count,
-        "username": current_user.username,
-    })
-    await manager.broadcast(code, "queue_updated", queue_payload(db, room.id))
-    return VoteResponse(message="Unliked", vote_count=proposal.vote_count)
+@router.post("/{code}/tracks/{track_id}/dislike", response_model=VoteResponse)
+async def dislike_track(
+    code: str,
+    track_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    participant = get_current_participant(code, current_user, db)
+    vote_count = await set_vote(db, code, participant, current_user.username, track_id, -1)
+    return VoteResponse(message="Disliked", vote_count=vote_count)
+
+
+@router.delete("/{code}/tracks/{track_id}/dislike", response_model=VoteResponse)
+async def undislike_track(
+    code: str,
+    track_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    participant = get_current_participant(code, current_user, db)
+    vote_count = await clear_vote(db, code, participant, current_user.username, track_id, -1)
+    return VoteResponse(message="Undisliked", vote_count=vote_count)
 
 
 @router.get("/{code}/current")

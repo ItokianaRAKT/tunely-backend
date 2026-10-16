@@ -135,9 +135,11 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 | `POST` | `/rooms/{code}/join` | Join a room | `201` / `400` / `404` / `409` |
 | `GET` | `/rooms/{code}/tracks` | Queue sorted by votes, then age | `200` / `403` / `404` |
 | `POST` | `/rooms/{code}/tracks` | Propose a track | `201` / `403` / `404` / `409` |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}` | Remove a queued track (proposer only, no votes) | `200` / `403` / `400` / `404` |
-| `POST` | `/rooms/{code}/tracks/{track_id}/like` | Vote for a track | `200` / `403` / `404` / `409` |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}/like` | Remove a vote | `200` / `403` / `404` |
+| `DELETE` | `/rooms/{code}/tracks/{track_id}` | Remove a queued track (proposer only, blocked once it has been liked) | `200` / `403` / `400` / `404` |
+| `POST` | `/rooms/{code}/tracks/{track_id}/like` | Upvote a track (+1) | `200` / `403` / `404` / `409` |
+| `DELETE` | `/rooms/{code}/tracks/{track_id}/like` | Remove an upvote | `200` / `403` / `404` |
+| `POST` | `/rooms/{code}/tracks/{track_id}/dislike` | Downvote a track (-1) | `200` / `403` / `404` / `409` |
+| `DELETE` | `/rooms/{code}/tracks/{track_id}/dislike` | Remove a downvote | `200` / `403` / `404` |
 | `GET` | `/rooms/{code}/current` | Currently playing track | `200` / `403` / `404` |
 | `POST` | `/rooms/{code}/current/next` | Skip to next track (host only) | `200` / `403` / `404` |
 
@@ -147,7 +149,7 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 |----------|-------------|
 | `WS /rooms/{code}/ws?token=<jwt>` | Room event stream. Requires a room participant token |
 
-Incoming events: `propose_track`, `like`, `unlike`, `skip`.
+Incoming events: `propose_track`, `like`, `unlike`, `dislike`, `undislike`, `skip`.
 
 Outgoing events: `participant_joined`, `participant_left`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`.
 

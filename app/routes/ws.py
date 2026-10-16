@@ -12,6 +12,7 @@ from app.models.room import Room
 from app.models.participant import Participant
 from app.models.track_proposal import TrackProposal
 from app.models.user import User
+from app.models.vote import Vote
 from app.services.player import skip_to_next
 from app.services.queue import get_queue
 
@@ -106,6 +107,10 @@ async def websocket_endpoint(
                 await handle_like(code, username, data, db)
             elif event == "unlike":
                 await handle_unlike(code, username, data, db)
+            elif event == "dislike":
+                await handle_dislike(code, username, data, db)
+            elif event == "undislike":
+                await handle_undislike(code, username, data, db)
             elif event == "propose_track":
                 await handle_propose(code, username, data, db)
             elif event == "skip":
@@ -118,7 +123,34 @@ async def websocket_endpoint(
         db.close()
 
 
-async def handle_like(code: str, username: str, data: dict, db: Session):
+async def broadcast_vote(
+    db: Session,
+    code: str,
+    room_id: int,
+    proposal: TrackProposal,
+    username: str,
+    value: int,
+):
+    queue = get_queue(db, room_id)
+
+    await manager.broadcast(code, "vote_changed", {
+        "track_id": proposal.id,
+        "vote_count": proposal.vote_count,
+        "value": value,
+        "username": username,
+    })
+    await manager.broadcast(code, "queue_updated", {
+        "tracks": [{"id": t.id, "title": t.title, "vote_count": t.vote_count} for t in queue]
+    })
+
+
+async def handle_vote(
+    code: str,
+    username: str,
+    data: dict,
+    db: Session,
+    value: int,
+):
     track_id = data.get("track_id")
     if not track_id:
         return
@@ -139,33 +171,31 @@ async def handle_like(code: str, username: str, data: dict, db: Session):
     if not proposal:
         return
 
-    from app.models.vote import Vote
-    existing = db.scalar(
+    vote = db.scalar(
         select(Vote)
         .where(Vote.proposal_id == track_id)
         .where(Vote.user_id == participant.id)
     )
-    if existing:
-        return
-
-    vote = Vote(proposal_id=track_id, user_id=participant.id)
-    db.add(vote)
-    proposal.vote_count += 1
+    if vote:
+        if vote.value == value:
+            return
+        proposal.vote_count += 2 * value
+        vote.value = value
+    else:
+        db.add(Vote(proposal_id=track_id, user_id=participant.id, value=value))
+        proposal.vote_count += value
     db.commit()
 
-    queue = get_queue(db, room.id)
-
-    await manager.broadcast(code, "vote_changed", {
-        "track_id": track_id,
-        "vote_count": proposal.vote_count,
-        "username": username,
-    })
-    await manager.broadcast(code, "queue_updated", {
-        "tracks": [{"id": t.id, "title": t.title, "vote_count": t.vote_count} for t in queue]
-    })
+    await broadcast_vote(db, code, room.id, proposal, username, value)
 
 
-async def handle_unlike(code: str, username: str, data: dict, db: Session):
+async def handle_clear_vote(
+    code: str,
+    username: str,
+    data: dict,
+    db: Session,
+    value: int,
+):
     track_id = data.get("track_id")
     if not track_id:
         return
@@ -177,30 +207,43 @@ async def handle_unlike(code: str, username: str, data: dict, db: Session):
         .where(Participant.username == username)
     )
 
-    from app.models.vote import Vote
     vote = db.scalar(
         select(Vote)
         .where(Vote.proposal_id == track_id)
         .where(Vote.user_id == participant.id)
     )
-    if not vote:
+    if not vote or vote.value != value:
         return
 
-    proposal = db.scalar(select(TrackProposal).where(TrackProposal.id == track_id))
-    proposal.vote_count -= 1
+    proposal = db.scalar(
+        select(TrackProposal)
+        .where(TrackProposal.id == track_id)
+        .where(TrackProposal.room_id == room.id)
+    )
+    if not proposal:
+        return
+
+    proposal.vote_count -= value
     db.delete(vote)
     db.commit()
 
-    queue = get_queue(db, room.id)
+    await broadcast_vote(db, code, room.id, proposal, username, value)
 
-    await manager.broadcast(code, "vote_changed", {
-        "track_id": track_id,
-        "vote_count": proposal.vote_count,
-        "username": username,
-    })
-    await manager.broadcast(code, "queue_updated", {
-        "tracks": [{"id": t.id, "title": t.title, "vote_count": t.vote_count} for t in queue]
-    })
+
+async def handle_like(code: str, username: str, data: dict, db: Session):
+    await handle_vote(code, username, data, db, 1)
+
+
+async def handle_unlike(code: str, username: str, data: dict, db: Session):
+    await handle_clear_vote(code, username, data, db, 1)
+
+
+async def handle_dislike(code: str, username: str, data: dict, db: Session):
+    await handle_vote(code, username, data, db, -1)
+
+
+async def handle_undislike(code: str, username: str, data: dict, db: Session):
+    await handle_clear_vote(code, username, data, db, -1)
 
 
 async def handle_propose(code: str, username: str, data: dict, db: Session):
