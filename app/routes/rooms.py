@@ -174,6 +174,28 @@ async def join_room(
     return participant
 
 
+@router.post("/{code}/leave")
+async def leave_room(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    participant = get_current_participant(code, current_user, db)
+
+    if participant.role == "host":
+        raise HTTPException(
+            status_code=400,
+            detail="Transfer the host role to another participant before leaving",
+        )
+
+    username = participant.username
+    db.delete(participant)
+    db.commit()
+
+    await manager.broadcast(code, "participant_left", {"username": username})
+    return {"message": "Left room", "code": code}
+
+
 @router.post("/{code}/transfer", response_model=ParticipantSchema)
 async def transfer_host(
     code: str,
