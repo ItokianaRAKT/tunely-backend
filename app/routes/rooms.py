@@ -12,7 +12,13 @@ from app.models.participant import Participant
 from app.models.track_proposal import TrackProposal
 from app.models.user import User
 from app.models.vote import Vote
-from app.schemas.room import RoomCreate, Room as RoomSchema, RoomDetail, Participant as ParticipantSchema
+from app.schemas.room import (
+    HostTransfer,
+    Participant as ParticipantSchema,
+    Room as RoomSchema,
+    RoomCreate,
+    RoomDetail,
+)
 from app.schemas.track_proposal import TrackProposalCreate, TrackProposal as TrackProposalSchema
 from app.schemas.vote import VoteResponse
 from app.services.player import skip_to_next
@@ -166,6 +172,44 @@ async def join_room(
         "role": participant.role,
     })
     return participant
+
+
+@router.post("/{code}/transfer", response_model=ParticipantSchema)
+async def transfer_host(
+    code: str,
+    payload: HostTransfer,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    participant = get_current_participant(code, current_user, db)
+    room = get_room_by_code(code, db)
+
+    if participant.role != "host":
+        raise HTTPException(
+            status_code=403, detail="Only the host can transfer the host role"
+        )
+
+    target = db.scalar(
+        select(Participant)
+        .where(Participant.room_id == room.id)
+        .where(Participant.username == payload.username)
+    )
+    if not target:
+        raise HTTPException(status_code=404, detail="Participant not found")
+    if target.id == participant.id:
+        raise HTTPException(status_code=400, detail="You are already the host")
+
+    participant.role = "guest"
+    target.role = "host"
+    room.created_by = target.id
+    db.commit()
+    db.refresh(target)
+
+    await manager.broadcast(code, "host_transferred", {
+        "username": target.username,
+        "role": target.role,
+    })
+    return target
 
 
 @router.get("/{code}/tracks", response_model=list[TrackProposalSchema])
