@@ -59,6 +59,7 @@ def get_current_participant(code: str, user: User, db: Session) -> Participant:
         select(Participant)
         .where(Participant.room_id == room.id)
         .where(Participant.username == user.username)
+        .where(Participant.is_active.is_(True))
     )
     if not participant:
         raise HTTPException(status_code=403, detail="You are not in this room")
@@ -97,7 +98,9 @@ def get_room(
     room = get_room_by_code(code, db)
     get_current_participant(code, current_user, db)
     participants = db.scalars(
-        select(Participant).where(Participant.room_id == room.id)
+        select(Participant)
+        .where(Participant.room_id == room.id)
+        .where(Participant.is_active.is_(True))
     ).all()
 
     return RoomDetail(
@@ -156,15 +159,19 @@ async def join_room(
         .where(Participant.room_id == room.id)
         .where(Participant.username == current_user.username)
     )
-    if existing:
+    if existing and existing.is_active:
         raise HTTPException(status_code=409, detail="Already in this room")
 
-    participant = Participant(
-        username=current_user.username,
-        room_id=room.id,
-        role="guest",
-    )
-    db.add(participant)
+    if existing:
+        existing.is_active = True
+        participant = existing
+    else:
+        participant = Participant(
+            username=current_user.username,
+            room_id=room.id,
+            role="guest",
+        )
+        db.add(participant)
     db.commit()
     db.refresh(participant)
     await manager.broadcast(code, "participant_joined", {
@@ -189,7 +196,7 @@ async def leave_room(
         )
 
     username = participant.username
-    db.delete(participant)
+    participant.is_active = False
     db.commit()
 
     await manager.broadcast(code, "participant_left", {"username": username})
@@ -215,6 +222,7 @@ async def transfer_host(
         select(Participant)
         .where(Participant.room_id == room.id)
         .where(Participant.username == payload.username)
+        .where(Participant.is_active.is_(True))
     )
     if not target:
         raise HTTPException(status_code=404, detail="Participant not found")
