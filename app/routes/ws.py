@@ -81,6 +81,7 @@ async def websocket_endpoint(
             select(Participant)
             .where(Participant.room_id == room.id)
             .where(Participant.username == user.username)
+            .where(Participant.is_active.is_(True))
         )
         if not participant:
             await websocket.close(code=4003, reason="You are not in this room")
@@ -160,7 +161,10 @@ async def handle_vote(
         select(Participant)
         .where(Participant.room_id == room.id)
         .where(Participant.username == username)
+        .where(Participant.is_active.is_(True))
     )
+    if not participant:
+        return
 
     proposal = db.scalar(
         select(TrackProposal)
@@ -205,7 +209,10 @@ async def handle_clear_vote(
         select(Participant)
         .where(Participant.room_id == room.id)
         .where(Participant.username == username)
+        .where(Participant.is_active.is_(True))
     )
+    if not participant:
+        return
 
     vote = db.scalar(
         select(Vote)
@@ -252,7 +259,10 @@ async def handle_propose(code: str, username: str, data: dict, db: Session):
         select(Participant)
         .where(Participant.room_id == room.id)
         .where(Participant.username == username)
+        .where(Participant.is_active.is_(True))
     )
+    if not participant:
+        return
 
     duplicate = db.scalar(
         select(TrackProposal)
@@ -292,8 +302,9 @@ async def handle_skip(code: str, username: str, db: Session):
         select(Participant)
         .where(Participant.room_id == room.id)
         .where(Participant.username == username)
+        .where(Participant.is_active.is_(True))
     )
-    if participant.role != "host":
+    if not participant or participant.role != "host":
         return
 
     next_track = skip_to_next(db, room)
