@@ -73,7 +73,10 @@ def get_user_from_token(token: str, db: Session) -> User | None:
         user_id = int(payload.get("sub"))
     except (JWTError, ValueError, TypeError):
         return None
-    return db.scalar(select(User).where(User.id == user_id))
+    user = db.scalar(select(User).where(User.id == user_id))
+    if not user or not user.is_active:
+        return None
+    return user
 
 
 @router.websocket("/rooms/{code}/ws")
