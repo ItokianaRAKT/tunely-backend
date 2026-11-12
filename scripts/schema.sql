@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS rooms (
     is_active BOOLEAN DEFAULT TRUE,
     current_track_id INTEGER,
     created_by INTEGER,
+    is_paused BOOLEAN NOT NULL DEFAULT FALSE,
+    playback_started_at TIMESTAMPTZ,
+    paused_at TIMESTAMPTZ,
+    locked_next_track_id INTEGER,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -60,6 +64,7 @@ CREATE TABLE IF NOT EXISTS track_proposals (
     youtube_id VARCHAR(20) NOT NULL,
     status VARCHAR(10) DEFAULT 'queued',
     vote_count INTEGER DEFAULT 0,
+    duration_seconds INTEGER,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -84,5 +89,6 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
 -- Add circular FKs on rooms
 ALTER TABLE rooms ADD FOREIGN KEY (current_track_id) REFERENCES track_proposals(id);
 ALTER TABLE rooms ADD FOREIGN KEY (created_by) REFERENCES participants(id);
+ALTER TABLE rooms ADD FOREIGN KEY (locked_next_track_id) REFERENCES track_proposals(id);
 
 COMMIT;
