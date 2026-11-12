@@ -322,6 +322,12 @@ async def remove_track(
     if proposal.proposed_by != participant.id:
         raise HTTPException(status_code=403, detail="Only the proposer can remove this track")
 
+    room = get_room_by_code(code, db)
+    if room.current_track_id == proposal.id or proposal.status == "playing":
+        raise HTTPException(
+            status_code=400, detail="Cannot remove a track that is currently playing"
+        )
+
     has_like = db.scalar(
         select(Vote)
         .where(Vote.proposal_id == proposal.id)
