@@ -67,6 +67,7 @@ async def websocket_endpoint(
     token: str = Query(...),
 ):
     db = SessionLocal()
+    username: str | None = None
     try:
         user = get_user_from_token(token, db)
         if not user:
@@ -119,8 +120,10 @@ async def websocket_endpoint(
                 await handle_skip(code, username, db)
 
     except WebSocketDisconnect:
-        manager.disconnect(code, username)
-        await manager.broadcast(code, "participant_left", {"username": username})
+        # The socket is gone but the participant is still a member of the
+        # room: only an explicit leave (REST) announces participant_left.
+        if username is not None:
+            manager.disconnect(code, username)
     finally:
         db.close()
 
