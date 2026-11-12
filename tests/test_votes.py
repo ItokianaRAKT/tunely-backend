@@ -77,3 +77,35 @@ def test_undislike_restores_score_to_zero(client):
     removed = client.delete(f"/rooms/{code}/tracks/{track['id']}/dislike", headers=guest)
     assert removed.status_code == 200
     assert removed.json()["vote_count"] == 1
+
+
+def test_clear_vote_on_deleted_track_returns_404(client):
+    """A vote left orphaned by a raw track deletion must not raise a 500."""
+    from fastapi import HTTPException
+    from sqlalchemy import text
+
+    from app.database import SessionLocal
+    from app.models import Participant, Vote
+    from app.services.votes import clear_vote
+
+    code, host, guest, track = setup_room_with_track(client)
+    client.post(f"/rooms/{code}/tracks/{track['id']}/dislike", headers=guest)
+
+    db = SessionLocal()
+    try:
+        proposal_id = track["id"]
+        participant = db.query(Participant).filter_by(username="vg").one()
+        assert db.query(Vote).filter_by(proposal_id=proposal_id).count() == 1
+
+        # Delete the track without the ORM, so the vote row is left behind.
+        db.execute(text("DELETE FROM track_proposals WHERE id = :id"), {"id": proposal_id})
+        db.commit()
+
+        try:
+            clear_vote(db, participant, proposal_id, -1)
+        except HTTPException as exc:
+            assert exc.status_code == 404
+        else:
+            raise AssertionError("Expected HTTPException 404")
+    finally:
+        db.close()

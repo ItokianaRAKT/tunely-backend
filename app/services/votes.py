@@ -70,6 +70,9 @@ def clear_vote(db: Session, participant: Participant, track_id: int, value: int)
         )
 
     proposal = db.scalar(select(TrackProposal).where(TrackProposal.id == track_id))
+    if not proposal:
+        raise HTTPException(status_code=404, detail="Track not found")
+
     proposal.vote_count -= value
     db.delete(vote)
     db.commit()
