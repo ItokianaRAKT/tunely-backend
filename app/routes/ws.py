@@ -31,21 +31,37 @@ class ConnectionManager:
             self.active_connections[code] = {}
         self.active_connections[code][username] = websocket
 
-    def disconnect(self, code: str, username: str):
-        if code in self.active_connections:
-            self.active_connections[code].pop(username, None)
-            if not self.active_connections[code]:
-                del self.active_connections[code]
+    def disconnect(self, code: str, username: str, websocket: WebSocket | None = None):
+        """Drop the socket for ``username``.
+
+        When ``websocket`` is given, the entry is only removed if it still
+        points at that socket: a newer connection for the same user must not
+        be unregistered by the older one closing.
+        """
+        room = self.active_connections.get(code)
+        if not room:
+            return
+        if websocket is not None and room.get(username) is not websocket:
+            return
+        room.pop(username, None)
+        if not room:
+            del self.active_connections[code]
 
     async def broadcast(self, code: str, event: str, data: Any):
-        if code not in self.active_connections:
+        room = self.active_connections.get(code)
+        if not room:
             return
         message = json.dumps({"event": event, "data": data})
-        for ws in self.active_connections[code].values():
+        dead: list[str] = []
+        for username, ws in room.items():
             try:
                 await ws.send_text(message)
             except Exception:
-                pass
+                # The socket is gone: forget it instead of failing every
+                # future broadcast for this room.
+                dead.append(username)
+        for username in dead:
+            self.disconnect(code, username, websocket=room[username])
 
 
 manager = ConnectionManager()
@@ -123,7 +139,7 @@ async def websocket_endpoint(
         # The socket is gone but the participant is still a member of the
         # room: only an explicit leave (REST) announces participant_left.
         if username is not None:
-            manager.disconnect(code, username)
+            manager.disconnect(code, username, websocket=websocket)
     finally:
         db.close()
 
