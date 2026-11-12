@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
 from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,9 +12,10 @@ from app.models.room import Room
 from app.models.participant import Participant
 from app.models.track_proposal import TrackProposal
 from app.models.user import User
-from app.models.vote import Vote
 from app.services.player import skip_to_next
 from app.services.queue import get_queue
+from app.services.votes import clear_vote as clear_vote_service
+from app.services.votes import set_vote as set_vote_service
 
 
 router = APIRouter()
@@ -156,41 +157,16 @@ async def handle_vote(
     if not track_id:
         return
 
-    room = db.scalar(select(Room).where(Room.code == code))
-    participant = db.scalar(
-        select(Participant)
-        .where(Participant.room_id == room.id)
-        .where(Participant.username == username)
-        .where(Participant.is_active.is_(True))
-    )
+    participant = get_active_participant(db, code, username)
     if not participant:
         return
 
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.status == "queued")
-    )
-    if not proposal:
+    try:
+        proposal = set_vote_service(db, participant, track_id, value)
+    except HTTPException:
         return
 
-    vote = db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == track_id)
-        .where(Vote.user_id == participant.id)
-    )
-    if vote:
-        if vote.value == value:
-            return
-        proposal.vote_count += 2 * value
-        vote.value = value
-    else:
-        db.add(Vote(proposal_id=track_id, user_id=participant.id, value=value))
-        proposal.vote_count += value
-    db.commit()
-
-    await broadcast_vote(db, code, room.id, proposal, username, value)
+    await broadcast_vote(db, code, participant.room_id, proposal, username, value)
 
 
 async def handle_clear_vote(
@@ -204,37 +180,28 @@ async def handle_clear_vote(
     if not track_id:
         return
 
+    participant = get_active_participant(db, code, username)
+    if not participant:
+        return
+
+    try:
+        proposal = clear_vote_service(db, participant, track_id, value)
+    except HTTPException:
+        return
+
+    await broadcast_vote(db, code, participant.room_id, proposal, username, value)
+
+
+def get_active_participant(db: Session, code: str, username: str) -> Participant | None:
     room = db.scalar(select(Room).where(Room.code == code))
-    participant = db.scalar(
+    if not room:
+        return None
+    return db.scalar(
         select(Participant)
         .where(Participant.room_id == room.id)
         .where(Participant.username == username)
         .where(Participant.is_active.is_(True))
     )
-    if not participant:
-        return
-
-    vote = db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == track_id)
-        .where(Vote.user_id == participant.id)
-    )
-    if not vote or vote.value != value:
-        return
-
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-        .where(TrackProposal.room_id == room.id)
-    )
-    if not proposal:
-        return
-
-    proposal.vote_count -= value
-    db.delete(vote)
-    db.commit()
-
-    await broadcast_vote(db, code, room.id, proposal, username, value)
 
 
 async def handle_like(code: str, username: str, data: dict, db: Session):
