@@ -34,14 +34,16 @@ def test_skip_records_playback_start_and_resets_state(client):
         db_room.locked_next_track_id = tracks[1]["id"]
         db.commit()
 
-        skip_to_next(db, db_room)
+        # The locked track is the one that plays next, so the skip picks it.
+        next_track = skip_to_next(db, db_room)
         db.refresh(db_room)
 
+        assert next_track.id == tracks[1]["id"]
         assert db_room.playback_started_at is not None
         assert db_room.is_paused is False
         assert db_room.paused_at is None
         assert db_room.locked_next_track_id is None
-        assert db_room.current_track_id == tracks[0]["id"]
+        assert db_room.current_track_id == tracks[1]["id"]
     finally:
         db.close()
 
