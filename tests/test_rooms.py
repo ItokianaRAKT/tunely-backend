@@ -122,6 +122,12 @@ def test_propose_duplicate_by_title_and_artist(client):
     )
     assert duplicate.status_code == 409
 
+    # Title-only proposal of a song already queued with its artist.
+    title_only = client.post(
+        f"/rooms/{room['code']}/tracks", json={"title": "Daylight"}, headers=headers
+    )
+    assert title_only.status_code == 409
+
     tracks = client.get(f"/rooms/{room['code']}/tracks", headers=headers).json()
     assert len(tracks) == 1
 

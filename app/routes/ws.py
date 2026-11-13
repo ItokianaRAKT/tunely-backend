@@ -270,7 +270,7 @@ async def handle_propose(code: str, username: str, data: dict, db: Session):
     if not title:
         return
 
-    if is_duplicate_proposal(db, room.id, title, artist, youtube_id):
+    if is_duplicate_proposal(db, room.id, title, artist):
         return
 
     proposal = TrackProposal(

@@ -277,7 +277,7 @@ async def propose_track(
 
     room = get_room_by_code(code, db)
 
-    if is_duplicate_proposal(db, room.id, track.title, track.artist, track.youtube_id):
+    if is_duplicate_proposal(db, room.id, track.title, track.artist):
         raise HTTPException(status_code=409, detail="Track already in queue")
 
     proposal = TrackProposal(

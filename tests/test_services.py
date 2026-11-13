@@ -55,11 +55,12 @@ def test_is_duplicate_proposal():
         room = _setup_room(db)
         db.add(TrackProposal(room_id=room.id, proposed_by=room.created_by, title="A", artist="x", youtube_id="dup", vote_count=0))
         db.commit()
-        assert is_duplicate_proposal(db, room.id, "Whatever", "y", "dup") is True
-        assert is_duplicate_proposal(db, room.id, "Whatever", "y", "nope") is False
-        # No YouTube ID: dedup falls back to title + artist, case-insensitively.
-        assert is_duplicate_proposal(db, room.id, "a", "X", "") is True
-        assert is_duplicate_proposal(db, room.id, "a", "y", "") is False
+        # Title + artist, case-insensitive, whatever the videoId.
+        assert is_duplicate_proposal(db, room.id, "a", "X") is True
+        assert is_duplicate_proposal(db, room.id, "a", "y") is False
+        assert is_duplicate_proposal(db, room.id, "b", "x") is False
+        # No artist given: the title alone decides.
+        assert is_duplicate_proposal(db, room.id, "a", "") is True
 
 
 def test_skip_to_next_returns_new_current():
