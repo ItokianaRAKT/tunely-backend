@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS users (
     email VARCHAR(255) UNIQUE NOT NULL,
     username VARCHAR(50) UNIQUE NOT NULL,
     hashed_password VARCHAR(255) NOT NULL,
+    clerk_id VARCHAR(64) UNIQUE,
+    avatar_url VARCHAR(500),
     is_active BOOLEAN DEFAULT TRUE,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -33,9 +35,11 @@ CREATE TABLE IF NOT EXISTS rooms (
     id SERIAL PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
     code VARCHAR(6) UNIQUE NOT NULL,
+    mode VARCHAR(10) NOT NULL DEFAULT 'PARTY',
     is_active BOOLEAN DEFAULT TRUE,
     current_track_id INTEGER,
     created_by INTEGER,
+    diffuseur_id INTEGER REFERENCES users(id),
     is_paused BOOLEAN NOT NULL DEFAULT FALSE,
     playback_started_at TIMESTAMPTZ,
     paused_at TIMESTAMPTZ,
@@ -62,6 +66,7 @@ CREATE TABLE IF NOT EXISTS track_proposals (
     title VARCHAR(200) NOT NULL,
     artist VARCHAR(200) NOT NULL,
     youtube_id VARCHAR(20) NOT NULL,
+    artwork_url VARCHAR(500),
     status VARCHAR(10) DEFAULT 'queued',
     vote_count INTEGER DEFAULT 0,
     duration_seconds INTEGER,

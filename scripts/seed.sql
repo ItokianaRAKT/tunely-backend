@@ -4,8 +4,8 @@
 BEGIN;
 
 -- Test user (password: password123)
-INSERT INTO users (email, username, hashed_password)
-VALUES ('test@tunely.com', 'testuser', '$2b$12$ntR6/1zQxHuNK7YLUEpRRehcPX4a43WDmnvfzxTZyUSUCx9/K2LeS');
+INSERT INTO users (email, username, hashed_password, is_active)
+VALUES ('test@tunely.com', 'testuser', '$2b$12$ntR6/1zQxHuNK7YLUEpRRehcPX4a43WDmnvfzxTZyUSUCx9/K2LeS', TRUE);
 
 -- Sample tracks
 INSERT INTO tracks (title, artist, youtube_id) VALUES

@@ -24,6 +24,7 @@ class TrackProposal(Base):
     title: Mapped[str] = mapped_column(String(200))
     artist: Mapped[str] = mapped_column(String(200))
     youtube_id: Mapped[str] = mapped_column(String(20))
+    artwork_url: Mapped[str | None] = mapped_column(String(500))  # HD cover (iTunes)
     status: Mapped[str] = mapped_column(
         String(10), default="queued"
     )  # queued/playing/played/skipped
