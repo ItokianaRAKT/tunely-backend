@@ -126,6 +126,11 @@ async def websocket_endpoint(
             event = msg.get("event")
             data = msg.get("data", {})
 
+            # REST handlers commit on their own sessions: drop this session's
+            # cached rows so every event reads the current playback and role
+            # state instead of the values captured at connect time.
+            db.expire_all()
+
             if event == "like":
                 await handle_like(code, username, data, db)
             elif event == "unlike":
