@@ -6,6 +6,9 @@ TEST_DB_PATH = os.path.join(tempfile.gettempdir(), "tunely_test.db")
 if os.path.exists(TEST_DB_PATH):
     os.remove(TEST_DB_PATH)
 os.environ["DATABASE_URL"] = f"sqlite+pysqlite:///{TEST_DB_PATH}"
+# Keep the background lock loop out of the test suite: TestClient runs the
+# lifespan, and a live 1s tick would hit InnerTube.
+os.environ["ENABLE_LOCK_SCHEDULER"] = "false"
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
