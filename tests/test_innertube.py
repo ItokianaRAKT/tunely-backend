@@ -130,6 +130,81 @@ def test_search_video_returns_none_when_no_result(monkeypatch):
     assert asyncio.run(innertube.search_video("nothing")) is None
 
 
+# --- duration filter ------------------------------------------------------
+
+
+def _video(video_id, length_text=None):
+    renderer = {
+        "videoId": video_id,
+        "title": {"runs": [{"text": f"Video {video_id}"}]},
+        "longBylineText": {"runs": [{"text": "Channel"}]},
+    }
+    if length_text is not None:
+        renderer["lengthText"] = {"simpleText": length_text}
+    return renderer
+
+
+def _search_payload(*renderers):
+    return {"contents": {"items": [{"videoRenderer": r} for r in renderers]}}
+
+
+def _search_with(monkeypatch, *renderers):
+    client = FakeClient(_search_payload(*renderers))
+    monkeypatch.setattr(innertube.httpx, "AsyncClient", lambda **kwargs: client)
+    return client
+
+
+def test_search_video_skips_short_and_returns_next_result(monkeypatch):
+    _search_with(monkeypatch, _video("SHORT01", "0:05"), _video("GOOD001", "3:34"))
+
+    result = asyncio.run(innertube.search_video("track"))
+
+    assert result is not None
+    assert result.video_id == "GOOD001"
+    assert result.duration_seconds == 214
+
+
+def test_search_video_skips_too_long_result(monkeypatch):
+    # 1:30:00 is a full film: beyond the 10 minutes ceiling.
+    _search_with(monkeypatch, _video("FILM001", "1:30:00"), _video("GOOD002", "2:00"))
+
+    result = asyncio.run(innertube.search_video("track"))
+
+    assert result is not None
+    assert result.video_id == "GOOD002"
+    assert result.duration_seconds == 120
+
+
+def test_search_video_skips_result_without_duration(monkeypatch):
+    # Live streams carry no lengthText: the duration cannot be checked.
+    _search_with(monkeypatch, _video("LIVE001"), _video("GOOD003", "0:45"))
+
+    result = asyncio.run(innertube.search_video("track"))
+
+    assert result is not None
+    assert result.video_id == "GOOD003"
+
+
+def test_search_video_returns_none_when_every_result_is_filtered(monkeypatch):
+    _search_with(
+        monkeypatch,
+        _video("SHORT02", "0:08"),
+        _video("FILM002", "2:05:00"),
+        _video("LIVE002"),
+    )
+
+    assert asyncio.run(innertube.search_video("track")) is None
+
+
+def test_search_video_accepts_duration_boundaries(monkeypatch):
+    # Exactly 10 seconds and exactly 10 minutes are both kept.
+    _search_with(monkeypatch, _video("EDGE001", "0:10"))
+    assert asyncio.run(innertube.search_video("track")).duration_seconds == 10
+
+    _search_with(monkeypatch, _video("EDGE002", "10:00"))
+    assert asyncio.run(innertube.search_video("track")).duration_seconds == 600
+
+
 def test_search_video_raises_on_transport_error(monkeypatch):
     client = FakeClient({}, error=innertube.httpx.ConnectError("offline"))
     monkeypatch.setattr(innertube.httpx, "AsyncClient", lambda **kwargs: client)

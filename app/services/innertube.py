@@ -1,7 +1,8 @@
 """Minimal InnerTube client used to resolve tracks at playback time.
 
 Only two calls are needed:
-- ``search_video`` to find a video id from a title/artist text;
+- ``search_video`` to find a video id from a title/artist text, skipping
+  shorts and long films so the picked video fits a listening room;
 - ``get_video`` to read the duration of a video that is about to play.
 """
 
@@ -16,6 +17,12 @@ CLIENT_CONTEXT = {
     "client": {"clientName": "WEB", "clientVersion": "2.20240101.00.00"}
 }
 TIMEOUT_SECONDS = 10.0
+
+# Search results outside this range are skipped: a short is not worth a
+# queue slot and a long film would stall the room for hours. Bounds are
+# inclusive.
+MIN_DURATION_SECONDS = 10
+MAX_DURATION_SECONDS = 10 * 60
 
 
 class InnerTubeError(Exception):
@@ -80,8 +87,12 @@ async def _post(url: str, payload: dict) -> dict:
 async def search_video(title: str, artist: str = "") -> VideoResult | None:
     """Find the best matching video for a title/artist pair.
 
-    Returns None when InnerTube answers but no video result is found.
-    Raises InnerTubeError when the request itself fails.
+    Results shorter than 10 seconds, longer than 10 minutes or without a
+    known duration (shorts, live streams, full films) are skipped: the next
+    search result is tried instead.
+
+    Returns None when InnerTube answers but no video of an acceptable
+    duration is found. Raises InnerTubeError when the request itself fails.
     """
     query = f"{title} {artist}".strip()
     if not query:
@@ -96,12 +107,15 @@ async def search_video(title: str, artist: str = "") -> VideoResult | None:
         video_id = renderer.get("videoId")
         if not video_id:
             continue
+        duration = parse_duration(_text(renderer.get("lengthText")))
+        if duration is None or not MIN_DURATION_SECONDS <= duration <= MAX_DURATION_SECONDS:
+            continue
         return VideoResult(
             video_id=video_id,
             title=_text(renderer.get("title")),
             channel=_text(renderer.get("longBylineText"))
             or _text(renderer.get("ownerText")),
-            duration_seconds=parse_duration(_text(renderer.get("lengthText"))),
+            duration_seconds=duration,
         )
     return None
 
