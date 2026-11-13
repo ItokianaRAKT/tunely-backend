@@ -62,7 +62,20 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 ## Database
 
-Two equivalent ways to initialize the schema. Use only one of them.
+Create or update the schema with a single command:
+
+```bash
+alembic upgrade head
+```
+
+Migrations live in `alembic/versions/` and always target the database configured in `.env`. The first revision (`0001`) creates the full schema; future schema changes ship as new revisions. A database created before Alembic was introduced only needs a one-time baseline stamp:
+
+```bash
+alembic stamp 0001
+alembic upgrade head
+```
+
+Alternatives (they bypass the migration history — use at most one of them):
 
 ```bash
 # Option A — reset script (drops, re-creates and seeds the database)
@@ -218,11 +231,15 @@ tunely-api/
 │   └── services/
 │       ├── queue.py         # Queue sorting + duplicate checks
 │       └── player.py        # Skip-to-next logic
+├── alembic/
+│   ├── env.py               # Migration env (targets the app database)
+│   └── versions/            # Versioned migrations (0001 = full baseline)
 ├── scripts/
 │   ├── init_db.sh           # Reset script (drop + create + schema + seed)
 │   ├── schema.sql           # SQL schema (all 8 tables)
 │   └── seed.sql             # Sample user, playlists and tracks
 ├── tests/                   # pytest suite (SQLite)
+├── alembic.ini              # Alembic config (URL comes from env.py)
 ├── requirements.txt
 ├── requirements-dev.txt
 └── README.md
