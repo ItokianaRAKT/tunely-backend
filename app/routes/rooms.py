@@ -22,6 +22,7 @@ from app.schemas.room import (
 from app.schemas.track_proposal import TrackProposalCreate, TrackProposal as TrackProposalSchema
 from app.schemas.vote import VoteResponse
 from app.services.player import skip_to_next
+from app.services.playback import load_duration
 from app.services.queue import get_queue
 from app.services.votes import (
     clear_vote as clear_vote_service,
@@ -476,11 +477,19 @@ async def skip_to_next_track(
 
     next_track = skip_to_next(db, room)
 
+    duration = None
+    if next_track:
+        duration = await load_duration(db, next_track)
+
     await manager.broadcast(code, "current_track_changed", {
         "id": room.current_track_id,
         "title": next_track.title if next_track else None,
         "artist": next_track.artist if next_track else None,
         "youtube_id": next_track.youtube_id if next_track else None,
+        "duration_seconds": duration,
+        "started_at": room.playback_started_at.isoformat()
+        if room.playback_started_at
+        else None,
     })
 
     if next_track:
@@ -491,6 +500,7 @@ async def skip_to_next_track(
                 "title": next_track.title,
                 "artist": next_track.artist,
                 "youtube_id": next_track.youtube_id,
+                "duration_seconds": duration,
             },
         }
     else:

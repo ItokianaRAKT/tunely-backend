@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -16,6 +18,13 @@ def skip_to_next(db: Session, room: Room) -> TrackProposal | None:
             current.status = "played"
 
     queue = get_queue(db, room.id)
+
+    # Starting a track restarts the playback clock and clears the lock that
+    # was taken for it: the next lock belongs to this new track.
+    room.playback_started_at = datetime.now(UTC)
+    room.is_paused = False
+    room.paused_at = None
+    room.locked_next_track_id = None
 
     if queue:
         next_track = queue[0]

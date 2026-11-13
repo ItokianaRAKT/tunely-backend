@@ -13,6 +13,7 @@ from app.models.participant import Participant
 from app.models.track_proposal import TrackProposal
 from app.models.user import User
 from app.services.player import skip_to_next
+from app.services.playback import load_duration
 from app.services.queue import get_queue
 from app.services.votes import clear_vote as clear_vote_service
 from app.services.votes import set_vote as set_vote_service
@@ -298,9 +299,17 @@ async def handle_skip(code: str, username: str, db: Session):
 
     next_track = skip_to_next(db, room)
 
+    duration = None
+    if next_track:
+        duration = await load_duration(db, next_track)
+
     await manager.broadcast(code, "current_track_changed", {
         "id": room.current_track_id,
         "title": next_track.title if next_track else None,
         "artist": next_track.artist if next_track else None,
         "youtube_id": next_track.youtube_id if next_track else None,
+        "duration_seconds": duration,
+        "started_at": room.playback_started_at.isoformat()
+        if room.playback_started_at
+        else None,
     })
