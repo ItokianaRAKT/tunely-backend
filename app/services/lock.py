@@ -13,20 +13,10 @@ from sqlalchemy.orm import Session
 from app.models.room import Room
 from app.models.track_proposal import TrackProposal
 from app.services import innertube
+from app.services.playback import as_utc
 from app.services.queue import get_queue
 
 LOCK_LEAD_SECONDS = 20
-
-
-def as_utc(value: datetime | None) -> datetime | None:
-    """Normalize a stored timestamp.
-
-    PostgreSQL returns aware datetimes while SQLite returns naive ones, so a
-    naive value is read as UTC rather than raising on comparison.
-    """
-    if value is None or value.tzinfo is not None:
-        return value
-    return value.replace(tzinfo=UTC)
 
 
 def current_track(db: Session, room: Room) -> TrackProposal | None:

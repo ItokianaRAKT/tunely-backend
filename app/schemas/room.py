@@ -24,6 +24,7 @@ class Room(BaseModel):
     name: str
     code: str
     is_active: bool
+    is_paused: bool = False
     created_by: int | None = None
 
 

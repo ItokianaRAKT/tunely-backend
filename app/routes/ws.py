@@ -13,7 +13,7 @@ from app.models.participant import Participant
 from app.models.track_proposal import TrackProposal
 from app.models.user import User
 from app.services.player import skip_to_next
-from app.services.playback import load_duration
+from app.services.playback import as_utc, load_duration, pause_playback, resume_playback
 from app.services.queue import get_queue
 from app.services.votes import clear_vote as clear_vote_service
 from app.services.votes import set_vote as set_vote_service
@@ -143,6 +143,10 @@ async def websocket_endpoint(
                 await handle_propose(code, username, data, db)
             elif event == "skip":
                 await handle_skip(code, username, db)
+            elif event == "pause":
+                await handle_pause(code, username, db)
+            elif event == "resume":
+                await handle_resume(code, username, db)
 
     except WebSocketDisconnect:
         # The socket is gone but the participant is still a member of the
@@ -315,6 +319,49 @@ async def handle_skip(code: str, username: str, db: Session):
         "youtube_id": next_track.youtube_id if next_track else None,
         "duration_seconds": duration,
         "started_at": room.playback_started_at.isoformat()
+        if room.playback_started_at
+        else None,
+    })
+
+
+async def handle_pause(code: str, username: str, db: Session):
+    """Freeze the playback clock. Host only, like the lock trigger."""
+    room = db.scalar(select(Room).where(Room.code == code))
+    participant = db.scalar(
+        select(Participant)
+        .where(Participant.room_id == room.id)
+        .where(Participant.username == username)
+        .where(Participant.is_active.is_(True))
+    )
+    if not participant or participant.role != "host":
+        return
+    if room.playback_started_at is None or not pause_playback(db, room):
+        return
+
+    await manager.broadcast(code, "playback_paused", {
+        "is_paused": True,
+        "paused_at": as_utc(room.paused_at).isoformat(),
+        "started_at": as_utc(room.playback_started_at).isoformat(),
+    })
+
+
+async def handle_resume(code: str, username: str, db: Session):
+    """Unfreeze the clock, shifting it forward by the paused duration."""
+    room = db.scalar(select(Room).where(Room.code == code))
+    participant = db.scalar(
+        select(Participant)
+        .where(Participant.room_id == room.id)
+        .where(Participant.username == username)
+        .where(Participant.is_active.is_(True))
+    )
+    if not participant or participant.role != "host":
+        return
+    if not resume_playback(db, room):
+        return
+
+    await manager.broadcast(code, "playback_resumed", {
+        "is_paused": False,
+        "started_at": as_utc(room.playback_started_at).isoformat()
         if room.playback_started_at
         else None,
     })

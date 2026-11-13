@@ -144,6 +144,8 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 | `DELETE` | `/rooms/{code}/tracks/{track_id}/dislike` | Remove a downvote | `200` / `403` / `404` |
 | `GET` | `/rooms/{code}/current` | Currently playing track | `200` / `403` / `404` |
 | `POST` | `/rooms/{code}/current/next` | Skip to next track (host only) | `200` / `403` / `404` |
+| `POST` | `/rooms/{code}/current/pause` | Pause playback (host only); freezes the playback clock | `200` / `403` / `409` |
+| `POST` | `/rooms/{code}/current/resume` | Resume playback (host only); shifts the clock forward by the paused duration | `200` / `403` / `409` |
 
 ### WebSocket
 
@@ -151,9 +153,9 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 |----------|-------------|
 | `WS /rooms/{code}/ws?token=<jwt>` | Room event stream. Requires a room participant token |
 
-Incoming events: `propose_track`, `like`, `unlike`, `dislike`, `undislike`, `skip`.
+Incoming events: `propose_track`, `like`, `unlike`, `dislike`, `undislike`, `skip`, `pause`, `resume` (`pause`/`resume` are host only and silently ignored otherwise).
 
-Outgoing events: `participant_joined`, `participant_left`, `host_transferred`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`.
+Outgoing events: `participant_joined`, `participant_left`, `host_transferred`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`, `next_track_locked`, `playback_paused`, `playback_resumed`.
 
 The same outgoing events are emitted when the equivalent actions are performed over REST.
 
@@ -163,6 +165,7 @@ The same outgoing events are emitted when the equivalent actions are performed o
 - A participant who left disappears from the participant list and cannot vote, propose or skip until they join again.
 - Rejoining reuses the same participant: past votes stay counted and cannot be cast a second time on the same track.
 - Only the host can delete a room, and the host must transfer the role before leaving.
+- Only the host can pause or resume playback. Pausing freezes the playback clock, so the T-20s lock of the current track only starts counting again after the resume.
 
 ## Request Examples
 
