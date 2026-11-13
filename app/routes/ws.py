@@ -14,7 +14,7 @@ from app.models.track_proposal import TrackProposal
 from app.models.user import User
 from app.services.player import skip_to_next
 from app.services.playback import as_utc, load_duration, pause_playback, resume_playback
-from app.services.queue import get_queue
+from app.services.queue import get_queue, is_duplicate_proposal
 from app.services.votes import clear_vote as clear_vote_service
 from app.services.votes import set_vote as set_vote_service
 
@@ -263,21 +263,22 @@ async def handle_propose(code: str, username: str, data: dict, db: Session):
     if not participant:
         return
 
-    duplicate = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.youtube_id == data.get("youtube_id"))
-        .where(TrackProposal.status == "queued")
-    )
-    if duplicate:
+    title = (data.get("title") or "").strip()
+    artist = (data.get("artist") or "").strip()
+    youtube_id = data.get("youtube_id") or ""
+
+    if not title:
+        return
+
+    if is_duplicate_proposal(db, room.id, title, artist, youtube_id):
         return
 
     proposal = TrackProposal(
         room_id=room.id,
         proposed_by=participant.id,
-        title=data.get("title", ""),
-        artist=data.get("artist", ""),
-        youtube_id=data.get("youtube_id", ""),
+        title=title,
+        artist=artist,
+        youtube_id=youtube_id,
         status="queued",
         vote_count=0,
     )

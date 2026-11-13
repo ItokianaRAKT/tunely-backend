@@ -70,6 +70,62 @@ def test_propose_and_duplicate_track(client):
     assert tracks[0]["vote_count"] == 0
 
 
+def test_propose_without_youtube_id(client):
+    register_user(client, "h5@example.com", "h5")
+    headers = auth_headers(client, "h5@example.com")
+    room = create_room(client, headers)
+
+    payload = {"title": "Daylight", "artist": "David Kushner"}
+    response = client.post(f"/rooms/{room['code']}/tracks", json=payload, headers=headers)
+    assert response.status_code == 201
+    assert response.json()["youtube_id"] == ""
+
+    # A different song without an ID is not a duplicate.
+    other = client.post(
+        f"/rooms/{room['code']}/tracks",
+        json={"title": "Escapism", "artist": "RAYE"},
+        headers=headers,
+    )
+    assert other.status_code == 201
+
+
+def test_propose_title_only(client):
+    register_user(client, "h6@example.com", "h6")
+    headers = auth_headers(client, "h6@example.com")
+    room = create_room(client, headers)
+
+    response = client.post(
+        f"/rooms/{room['code']}/tracks", json={"title": "Intro"}, headers=headers
+    )
+    assert response.status_code == 201
+    assert response.json()["artist"] == ""
+
+
+def test_propose_duplicate_by_title_and_artist(client):
+    register_user(client, "h7@example.com", "h7")
+    headers = auth_headers(client, "h7@example.com")
+    room = create_room(client, headers)
+
+    assert (
+        client.post(
+            f"/rooms/{room['code']}/tracks",
+            json={"title": "Daylight", "artist": "David Kushner"},
+            headers=headers,
+        ).status_code
+        == 201
+    )
+    # Same song, different casing, still no YouTube ID.
+    duplicate = client.post(
+        f"/rooms/{room['code']}/tracks",
+        json={"title": "DAYLIGHT", "artist": "david kushner"},
+        headers=headers,
+    )
+    assert duplicate.status_code == 409
+
+    tracks = client.get(f"/rooms/{room['code']}/tracks", headers=headers).json()
+    assert len(tracks) == 1
+
+
 def test_propose_requires_membership(client):
     register_user(client, "h4@example.com", "h4")
     headers = auth_headers(client, "h4@example.com")

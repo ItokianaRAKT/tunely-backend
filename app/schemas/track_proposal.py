@@ -5,8 +5,8 @@ from pydantic import BaseModel, ConfigDict
 
 class TrackProposalCreate(BaseModel):
     title: str
-    artist: str
-    youtube_id: str
+    artist: str = ""
+    youtube_id: str = ""
 
 
 class TrackProposal(BaseModel):

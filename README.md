@@ -1,6 +1,6 @@
 # Tunely API
 
-Real-time collaborative playlist API. Create rooms, share YouTube links, propose songs and vote — the most voted tracks play first.
+Real-time collaborative playlist API. Create rooms, propose songs by title and artist, vote — the most voted tracks play first.
 
 ## Tech Stack
 
@@ -186,7 +186,7 @@ curl -X POST $BASE/rooms/$CODE/join -H "Authorization: Bearer $TOKEN"
 # Propose and like a track
 curl -X POST $BASE/rooms/$CODE/tracks -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"title": "Daylight", "artist": "David Kushner", "youtube_id": "MoN9ql6Yymw"}'
+  -d '{"title": "Daylight", "artist": "David Kushner"}'
 TRACK_ID=1
 curl -X POST $BASE/rooms/$CODE/tracks/$TRACK_ID/like -H "Authorization: Bearer $TOKEN"
 

@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.room import Room
@@ -33,14 +33,26 @@ def get_queue(db: Session, room_id: int) -> list[TrackProposal]:
     return tracks
 
 
-def is_duplicate_in_queue(db: Session, room_id: int, youtube_id: str) -> bool:
-    """Check if a YouTube ID already exists in the active queue."""
-    if not youtube_id:
-        return False
-    existing = db.scalar(
+def is_duplicate_proposal(
+    db: Session, room_id: int, title: str, artist: str, youtube_id: str
+) -> bool:
+    """Check if a proposal already exists in the active queue.
+
+    When a YouTube ID is known it is the dedup key. The frontend often sends
+    only a title (and sometimes an artist), so without an ID the comparison
+    falls back to a case-insensitive title + artist match.
+    """
+    query = (
         select(TrackProposal)
         .where(TrackProposal.room_id == room_id)
-        .where(TrackProposal.youtube_id == youtube_id)
         .where(TrackProposal.status == "queued")
     )
+    if youtube_id:
+        existing = db.scalar(query.where(TrackProposal.youtube_id == youtube_id))
+    else:
+        existing = db.scalar(
+            query.where(func.lower(TrackProposal.title) == title.strip().lower()).where(
+                func.lower(TrackProposal.artist) == artist.strip().lower()
+            )
+        )
     return existing is not None

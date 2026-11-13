@@ -28,7 +28,7 @@ from app.services.playback import (
     pause_playback,
     resume_playback,
 )
-from app.services.queue import get_queue
+from app.services.queue import get_queue, is_duplicate_proposal
 from app.services.votes import (
     clear_vote as clear_vote_service,
     set_vote as set_vote_service,
@@ -277,20 +277,14 @@ async def propose_track(
 
     room = get_room_by_code(code, db)
 
-    duplicate = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.youtube_id == track.youtube_id)
-        .where(TrackProposal.status == "queued")
-    )
-    if duplicate:
+    if is_duplicate_proposal(db, room.id, track.title, track.artist, track.youtube_id):
         raise HTTPException(status_code=409, detail="Track already in queue")
 
     proposal = TrackProposal(
         room_id=room.id,
         proposed_by=participant.id,
-        title=track.title,
-        artist=track.artist,
+        title=track.title.strip(),
+        artist=track.artist.strip(),
         youtube_id=track.youtube_id,
         status="queued",
         vote_count=0,
