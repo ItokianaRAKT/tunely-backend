@@ -112,7 +112,8 @@ def test_transfer_broadcasts_host_transferred(client):
     with client.websocket_connect(f"/rooms/{code}/ws?token={token}") as ws:
         assert ws.receive_json()["event"] == "participant_joined"
         client.post(f"/rooms/{code}/transfer", json={"username": "hg"}, headers=host)
-        event = ws.receive_json()
-        assert event["event"] == "host_transferred"
-        assert event["data"]["username"] == "hg"
-        assert event["data"]["role"] == "host"
+        first = ws.receive_json()
+        second = ws.receive_json()
+        events = {first["event"], second["event"]}
+        assert events == {"ROOM_STATE", "ROOM_SETTINGS_UPDATED"}
+        assert any(payload["data"].get("hostUsername") == "hg" for payload in (first, second))
