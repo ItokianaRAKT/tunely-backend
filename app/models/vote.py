@@ -1,5 +1,3 @@
-from typing import TYPE_CHECKING
-
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Integer, UniqueConstraint, func
@@ -7,32 +5,28 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
-if TYPE_CHECKING:
-    from app.models.participant import Participant
-    from app.models.track_proposal import TrackProposal
+if False:  # pragma: no cover
+    from app.models.track import Track
+    from app.models.user import User
 
 
 class Vote(Base):
     __tablename__ = "votes"
     __table_args__ = (
-        UniqueConstraint("proposal_id", "user_id", name="uq_vote_proposal_user"),
+        UniqueConstraint("user_id", "track_id", name="uq_vote_user_track"),
     )
 
-    id: Mapped[int] = mapped_column(primary_key=True)
-    proposal_id: Mapped[int] = mapped_column(
-        ForeignKey("track_proposals.id", ondelete="CASCADE")
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.clerk_user_id", ondelete="CASCADE"), nullable=False
     )
-    user_id: Mapped[int] = mapped_column(ForeignKey("participants.id", ondelete="CASCADE"))
-    value: Mapped[int] = mapped_column(Integer, default=1)
+    track_id: Mapped[str] = mapped_column(
+        ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False
+    )
+    value: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    proposal: Mapped["TrackProposal"] = relationship(
-        back_populates="votes",
-        foreign_keys=[proposal_id],
-    )
-    user: Mapped["Participant"] = relationship(
-        back_populates="votes",
-        foreign_keys=[user_id],
-    )
+    user: Mapped["User"] = relationship()
+    track: Mapped["Track"] = relationship(back_populates="votes")
