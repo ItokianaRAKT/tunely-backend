@@ -286,6 +286,7 @@ async def propose_track(
         title=track.title.strip(),
         artist=track.artist.strip(),
         youtube_id=track.youtube_id,
+        duration_seconds=track.duration_seconds,
         status="queued",
         vote_count=0,
     )
