@@ -89,6 +89,40 @@ def test_propose_without_youtube_id(client):
     assert other.status_code == 201
 
 
+def test_propose_stores_official_duration(client):
+    register_user(client, "dur@example.com", "dur")
+    headers = auth_headers(client, "dur@example.com")
+    room = create_room(client, headers)
+
+    payload = {
+        "title": "Get Lucky",
+        "artist": "Daft Punk",
+        "duration_seconds": 369,
+    }
+    response = client.post(
+        f"/rooms/{room['code']}/tracks", json=payload, headers=headers
+    )
+    assert response.status_code == 201
+    assert response.json()["duration_seconds"] == 369
+
+    tracks = client.get(f"/rooms/{room['code']}/tracks", headers=headers).json()
+    assert tracks[0]["duration_seconds"] == 369
+
+
+def test_propose_without_duration_stays_valid(client):
+    register_user(client, "nodur@example.com", "nodur")
+    headers = auth_headers(client, "nodur@example.com")
+    room = create_room(client, headers)
+
+    response = client.post(
+        f"/rooms/{room['code']}/tracks",
+        json={"title": "Daylight", "artist": "David Kushner"},
+        headers=headers,
+    )
+    assert response.status_code == 201
+    assert response.json()["duration_seconds"] is None
+
+
 def test_propose_title_only(client):
     register_user(client, "h6@example.com", "h6")
     headers = auth_headers(client, "h6@example.com")

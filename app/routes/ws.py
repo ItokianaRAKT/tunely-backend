@@ -266,6 +266,12 @@ async def handle_propose(code: str, username: str, data: dict, db: Session):
     title = (data.get("title") or "").strip()
     artist = (data.get("artist") or "").strip()
     youtube_id = data.get("youtube_id") or ""
+    raw_duration = data.get("duration_seconds")
+    duration = (
+        raw_duration
+        if isinstance(raw_duration, int) and not isinstance(raw_duration, bool)
+        else None
+    )
 
     if not title:
         return
@@ -279,6 +285,7 @@ async def handle_propose(code: str, username: str, data: dict, db: Session):
         title=title,
         artist=artist,
         youtube_id=youtube_id,
+        duration_seconds=duration,
         status="queued",
         vote_count=0,
     )

@@ -250,7 +250,7 @@ def test_due_rooms_only_returns_ready_active_rooms(client):
     assert due == {ready["id"]}
 
 
-async def _fake_search(title, artist):
+async def _fake_search(title, artist, expected_duration=None):
     return VideoResult(
         video_id="LOCKED1", title=title, channel=artist, duration_seconds=150
     )
@@ -290,8 +290,36 @@ def test_resolve_searches_text_only_track_after_lock(client, monkeypatch):
         db.close()
 
 
+def test_resolve_passes_official_duration_to_search(client, monkeypatch):
+    captured = {}
+
+    async def spy(title, artist, expected_duration=None):
+        captured["expected"] = expected_duration
+        return VideoResult(
+            video_id="SPY001", title=title, channel=artist, duration_seconds=213
+        )
+
+    monkeypatch.setattr(innertube, "search_video", spy)
+
+    room, host, _ = make_room(client, ["LK0207"], prefix="lkspy")
+    text_only = client.post(
+        f"/rooms/{room['code']}/tracks",
+        json={"title": "Official Song", "artist": "Artist", "duration_seconds": 214},
+        headers=host,
+    ).json()
+
+    db = SessionLocal()
+    try:
+        track = db.get(TrackProposal, text_only["id"])
+        assert asyncio.run(lock.resolve_locked_track(db, track)) == "SPY001"
+        assert captured["expected"] == 214
+        assert track.duration_seconds == 214
+    finally:
+        db.close()
+
+
 def test_resolve_returns_none_when_search_fails(client, monkeypatch):
-    async def boom(title, artist):
+    async def boom(title, artist, expected_duration=None):
         raise innertube.InnerTubeError("offline")
 
     monkeypatch.setattr(innertube, "search_video", boom)
@@ -310,7 +338,7 @@ def test_resolve_returns_none_when_search_fails(client, monkeypatch):
 
 
 def test_resolve_returns_none_when_no_match(client, monkeypatch):
-    async def none(title, artist):
+    async def none(title, artist, expected_duration=None):
         return None
 
     monkeypatch.setattr(innertube, "search_video", none)
