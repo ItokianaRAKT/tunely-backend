@@ -32,7 +32,7 @@ def test_run_lock_cycle_locks_due_room_and_broadcasts(client, monkeypatch):
     fake = FakeManager()
     monkeypatch.setattr(scheduler, "manager", fake)
 
-    async def fake_search(title, artist):
+    async def fake_search(title, artist, expected_duration=None):
         return innertube.VideoResult(
             video_id="SCHED01", title=title, channel=artist, duration_seconds=150
         )

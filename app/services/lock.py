@@ -76,7 +76,11 @@ async def resolve_locked_track(db: Session, track: TrackProposal) -> str | None:
     if track.youtube_id:
         return track.youtube_id
     try:
-        video = await innertube.search_video(track.title, track.artist)
+        video = await innertube.search_video(
+            track.title,
+            track.artist,
+            expected_duration=track.duration_seconds,
+        )
     except innertube.InnerTubeError:
         return None
     if video is None:

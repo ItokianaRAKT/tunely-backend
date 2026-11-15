@@ -2,7 +2,8 @@
 
 Only two calls are needed:
 - ``search_video`` to find a video id from a title/artist text, skipping
-  shorts and long films so the picked video fits a listening room;
+  shorts and long films so the picked video fits a listening room, and
+  matching the official duration when the client knows it;
 - ``get_video`` to read the duration of a video that is about to play.
 """
 
@@ -23,6 +24,13 @@ TIMEOUT_SECONDS = 10.0
 # inclusive.
 MIN_DURATION_SECONDS = 10
 MAX_DURATION_SECONDS = 10 * 60
+
+# How far a result may stray from the official duration when it is known
+# (iTunes trackTimeMillis). A few seconds of difference is normal between
+# editions; a remix, a cover or a clip with a spoken intro falls far
+# outside. The margin stays below LOCK_LEAD_SECONDS (20) so the T-20s lock
+# still fires before the real video ends.
+DURATION_MARGIN_SECONDS = 15
 
 
 class InnerTubeError(Exception):
@@ -84,15 +92,24 @@ async def _post(url: str, payload: dict) -> dict:
         raise InnerTubeError(str(exc)) from exc
 
 
-async def search_video(title: str, artist: str = "") -> VideoResult | None:
+async def search_video(
+    title: str,
+    artist: str = "",
+    expected_duration: int | None = None,
+) -> VideoResult | None:
     """Find the best matching video for a title/artist pair.
 
     Results shorter than 10 seconds, longer than 10 minutes or without a
     known duration (shorts, live streams, full films) are skipped: the next
     search result is tried instead.
 
-    Returns None when InnerTube answers but no video of an acceptable
-    duration is found. Raises InnerTubeError when the request itself fails.
+    When ``expected_duration`` carries the official length of the track,
+    only results within ``DURATION_MARGIN_SECONDS`` of it are kept, so a
+    typo or an ambiguous query cannot land on a remix, an amateur cover or
+    a clip whose spoken intro would shift the music.
+
+    Returns None when InnerTube answers but no video passes the filters.
+    Raises InnerTubeError when the request itself fails.
     """
     query = f"{title} {artist}".strip()
     if not query:
@@ -109,6 +126,11 @@ async def search_video(title: str, artist: str = "") -> VideoResult | None:
             continue
         duration = parse_duration(_text(renderer.get("lengthText")))
         if duration is None or not MIN_DURATION_SECONDS <= duration <= MAX_DURATION_SECONDS:
+            continue
+        if (
+            expected_duration is not None
+            and abs(duration - expected_duration) > DURATION_MARGIN_SECONDS
+        ):
             continue
         return VideoResult(
             video_id=video_id,
