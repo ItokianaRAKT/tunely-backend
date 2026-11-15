@@ -2,11 +2,10 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
-from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth import SECRET_KEY, ALGORITHM
+from app.auth import get_clerk_user_id_from_token
 from app.database import SessionLocal
 from app.models.room import Room
 from app.models.participant import Participant
@@ -52,11 +51,10 @@ manager = ConnectionManager()
 
 def get_user_from_token(token: str, db: Session) -> User | None:
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = int(payload.get("sub"))
-    except (JWTError, ValueError, TypeError):
+        clerk_user_id = get_clerk_user_id_from_token(token)
+    except (RuntimeError, ValueError, Exception):
         return None
-    return db.scalar(select(User).where(User.id == user_id))
+    return db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
 
 
 @router.websocket("/rooms/{code}/ws")

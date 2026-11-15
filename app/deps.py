@@ -1,17 +1,16 @@
 import bcrypt
-from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jwt import InvalidTokenError, PyJWTError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth import SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
+from app.auth import get_clerk_user_id_from_token
 from app.database import get_db
 from app.models.user import User
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def hash_password(password: str) -> str:
@@ -22,31 +21,28 @@ def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain.encode(), hashed.encode())
 
 
-def create_access_token(user_id: int) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    return jwt.encode(
-        {"sub": str(user_id), "exp": expire},
-        SECRET_KEY,
-        algorithm=ALGORITHM,
-    )
+def create_access_token(clerk_user_id: str) -> str:
+    return clerk_user_id
 
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid credentials",
+        detail="Invalid Clerk token",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = int(payload.get("sub"))
-    except (JWTError, ValueError, TypeError):
+    if credentials is None or not credentials.credentials:
         raise credentials_exception
 
-    user = db.scalar(select(User).where(User.id == user_id))
-    if not user or not user.is_active:
+    try:
+        clerk_user_id = get_clerk_user_id_from_token(credentials.credentials)
+    except (RuntimeError, ValueError, InvalidTokenError, PyJWTError):
+        raise credentials_exception
+
+    user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
+    if user is None:
         raise credentials_exception
     return user
