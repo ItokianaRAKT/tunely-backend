@@ -1,5 +1,3 @@
-from typing import TYPE_CHECKING
-
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, String, func
@@ -7,39 +5,33 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
-if TYPE_CHECKING:
-    from app.models.participant import Participant
-    from app.models.track_proposal import TrackProposal
+if False:  # pragma: no cover
+    from app.models.track import Track
+    from app.models.user import User
 
 
 class Room(Base):
     __tablename__ = "rooms"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(100))
-    code: Mapped[str] = mapped_column(String(6), unique=True, index=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    current_track_id: Mapped[int | None] = mapped_column(
-        ForeignKey("track_proposals.id"), nullable=True
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(12), unique=True, index=True, nullable=False)
+    host_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.clerk_user_id", ondelete="SET NULL"), nullable=True
     )
-    created_by: Mapped[int | None] = mapped_column(
-        ForeignKey("participants.id"), nullable=True
+    player_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.clerk_user_id", ondelete="SET NULL"), nullable=True
     )
+    mode: Mapped[str] = mapped_column(String(10), default="PARTY", nullable=False)
+    is_playing: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    start_at: Mapped[int | None] = mapped_column(nullable=True)
+    paused_at_position: Mapped[float] = mapped_column(default=0.0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
-    participants: Mapped[list["Participant"]] = relationship(
+    host: Mapped["User | None"] = relationship(foreign_keys=[host_id])
+    player: Mapped["User | None"] = relationship(foreign_keys=[player_user_id])
+    tracks: Mapped[list["Track"]] = relationship(
         back_populates="room",
-        foreign_keys="Participant.room_id",
         cascade="all, delete-orphan",
-    )
-    proposals: Mapped[list["TrackProposal"]] = relationship(
-        back_populates="room",
-        foreign_keys="TrackProposal.room_id",
-        cascade="all, delete-orphan",
-    )
-    current_track: Mapped["TrackProposal | None"] = relationship(
-        foreign_keys=[current_track_id],
-        post_update=True,
     )
