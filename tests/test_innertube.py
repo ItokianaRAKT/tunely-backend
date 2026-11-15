@@ -205,6 +205,55 @@ def test_search_video_accepts_duration_boundaries(monkeypatch):
     assert asyncio.run(innertube.search_video("track")).duration_seconds == 600
 
 
+def test_search_video_accepts_result_within_expected_margin(monkeypatch):
+    # Official length 3:34 (214s): a result 9 seconds off still fits.
+    _search_with(monkeypatch, _video("NEAR001", "3:25"))
+
+    result = asyncio.run(innertube.search_video("track", expected_duration=214))
+
+    assert result is not None
+    assert result.video_id == "NEAR001"
+
+
+def test_search_video_skips_results_outside_expected_margin(monkeypatch):
+    # A 0:45 short and a 5:00 remix both drift far from the official 3:34.
+    _search_with(
+        monkeypatch,
+        _video("SHORT03", "0:45"),
+        _video("REMIX01", "5:00"),
+        _video("OFFICIAL", "3:33"),
+    )
+
+    result = asyncio.run(innertube.search_video("track", expected_duration=214))
+
+    assert result is not None
+    assert result.video_id == "OFFICIAL"
+
+
+def test_search_video_expected_margin_is_inclusive(monkeypatch):
+    # Exactly 15 seconds away is kept, 16 seconds is not.
+    _search_with(monkeypatch, _video("EDGE003", "3:19"))
+    assert (
+        asyncio.run(innertube.search_video("track", expected_duration=214)).video_id
+        == "EDGE003"
+    )
+
+    _search_with(monkeypatch, _video("EDGE004", "3:18"))
+    assert asyncio.run(innertube.search_video("track", expected_duration=214)) is None
+
+
+def test_search_video_expected_duration_keeps_global_bounds(monkeypatch):
+    # An expected length beyond the 10 minutes ceiling still matches nothing.
+    _search_with(monkeypatch, _video("LONG001", "11:00"))
+    assert asyncio.run(innertube.search_video("track", expected_duration=660)) is None
+
+
+def test_search_video_without_expected_duration_ignores_margin(monkeypatch):
+    # No official duration known: the plain global bounds keep applying.
+    _search_with(monkeypatch, _video("FLEX001", "4:44"))
+    assert asyncio.run(innertube.search_video("track")).video_id == "FLEX001"
+
+
 def test_search_video_raises_on_transport_error(monkeypatch):
     client = FakeClient({}, error=innertube.httpx.ConnectError("offline"))
     monkeypatch.setattr(innertube.httpx, "AsyncClient", lambda **kwargs: client)
