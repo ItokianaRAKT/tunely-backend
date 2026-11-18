@@ -266,6 +266,43 @@ async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db:
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
+async def handle_host_skip(code: str, user_id: str, db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    queue = db.scalars(
+        select(Track).where(Track.room_code == code).order_by(Track.created_at.asc())
+    ).all()
+    playing_index = next((i for i, t in enumerate(queue) if t.status == "playing"), None)
+    next_track = None
+    if playing_index is not None and playing_index + 1 < len(queue):
+        next_track = queue[playing_index + 1]
+    elif playing_index is None and queue:
+        # Nothing playing yet: start from the head of the queue.
+        next_track = queue[0]
+    for queued in queue:
+        if queued.status == "playing":
+            queued.status = "queued"
+    if next_track is None:
+        # End of the queue: stop the room on an empty current track.
+        room.is_playing = False
+        room.paused_at_position = 0.0
+        db.commit()
+        await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
+    else:
+        next_track.status = "playing"
+        room.is_playing = True
+        room.start_at = now_ms()
+        room.paused_at_position = 0.0
+        db.commit()
+        await broadcast_event(code, "SYNC_PLAY", {
+            "videoId": next_track.video_id or "",
+            "startAt": room.start_at,
+            "pausedAtPosition": 0.0,
+        })
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
 async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None:
@@ -393,6 +430,8 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
                 await handle_toggle_vote(code, user_id, {**payload, "value": -1}, db)
             elif event == "VOTE_SKIP":
                 await handle_vote_skip(code, user_id, db)
+            elif event == "HOST_SKIP":
+                await handle_host_skip(code, user_id, db)
             elif event == "UPDATE_ROOM_SETTINGS":
                 await handle_update_room_settings(code, user_id, payload, db)
             elif event == "SKIP":
