@@ -15,7 +15,7 @@ class UserLogin(BaseModel):
 
 
 class User(BaseModel):
-    id: int
+    id: str | int
     email: str
     username: str
     is_active: bool

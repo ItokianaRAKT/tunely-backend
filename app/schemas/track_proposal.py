@@ -10,7 +10,7 @@ class TrackProposalCreate(BaseModel):
 
 
 class TrackProposal(BaseModel):
-    id: int
+    id: str | int
     room_id: int
     title: str
     artist: str

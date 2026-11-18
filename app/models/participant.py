@@ -31,10 +31,6 @@ class Participant(Base):
         back_populates="participants",
         foreign_keys=[room_id],
     )
-    votes: Mapped[list["Vote"]] = relationship(
-        back_populates="user",
-        cascade="all, delete-orphan",
-    )
     proposals: Mapped[list["TrackProposal"]] = relationship(
         back_populates="proposer",
         cascade="all, delete-orphan",

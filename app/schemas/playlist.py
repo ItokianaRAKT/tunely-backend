@@ -12,7 +12,7 @@ class TrackCreate(TrackBase):
 
 
 class Track(TrackBase):
-    id: int
+    id: str | int
 
     model_config = ConfigDict(from_attributes=True)
 

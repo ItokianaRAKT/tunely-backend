@@ -124,7 +124,7 @@ def add_track_to_playlist(
 @router.delete("/{playlist_id}/tracks/{track_id}")
 def remove_track_from_playlist(
     playlist_id: int,
-    track_id: int,
+    track_id: str,
     db: Session = Depends(get_db),
 ):
     playlist = db.get(PlaylistModel, playlist_id)
