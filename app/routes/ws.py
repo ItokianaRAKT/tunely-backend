@@ -241,6 +241,31 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
+async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    track_id = str(data.get("trackId") or "")
+    if not track_id:
+        return
+    track = db.scalar(select(Track).where(Track.id == track_id, Track.room_code == code))
+    if track is None:
+        return
+    # The song currently playing is off limits, whatever its votes.
+    if track.status == "playing":
+        return
+    db.delete(track)
+    db.commit()
+    queue = [
+        serialize_track(t, db)
+        for t in db.scalars(
+            select(Track).where(Track.room_code == code).order_by(Track.created_at.asc())
+        ).all()
+    ]
+    await broadcast_event(code, "QUEUE_SYNC", {"queue": queue})
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
 async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None:
@@ -360,6 +385,8 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
                 await handle_host_seek(code, user_id, payload, db)
             elif event in {"ADD_TRACK", "PROPOSE_TRACK"}:
                 await handle_add_track(code, user_id, payload, db)
+            elif event == "REMOVE_TRACK":
+                await handle_remove_track(code, user_id, payload, db)
             elif event in {"TOGGLE_VOTE", "LIKE"}:
                 await handle_toggle_vote(code, user_id, {**payload, "value": 1}, db)
             elif event in {"UNLIKE", "DISLIKE"}:
