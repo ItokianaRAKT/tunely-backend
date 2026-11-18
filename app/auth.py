@@ -2,6 +2,9 @@ import os
 from typing import Any
 
 import jwt
+from dotenv import load_dotenv
+
+load_dotenv()
 
 CLERK_JWKS_URL = os.getenv("CLERK_JWKS_URL")
 CLERK_ISSUER = os.getenv("CLERK_ISSUER")

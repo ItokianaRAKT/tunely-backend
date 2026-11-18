@@ -1,3 +1,5 @@
+import secrets
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,20 +12,26 @@ from app.schemas.user import UserCreate, UserLogin, User as UserSchema, Token
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-@router.post("/register", response_model=UserSchema, status_code=201)
-def register(data: UserCreate, db: Session = Depends(get_db)):
+def _ensure_unique_email_and_username(db: Session, email: str, username: str) -> None:
     existing = db.scalar(
-        select(User).where((User.email == data.email) | (User.username == data.username))
+        select(User).where((User.email == email) | (User.username == username))
     )
     if existing:
-        if existing.email == data.email:
+        if existing.email == email:
             raise HTTPException(status_code=409, detail="Email already registered")
         raise HTTPException(status_code=409, detail="Username already taken")
 
+
+@router.post("/register", response_model=UserSchema, status_code=201)
+def register(data: UserCreate, db: Session = Depends(get_db)):
+    _ensure_unique_email_and_username(db, str(data.email), data.username)
+
     user = User(
-        email=data.email,
+        clerk_user_id=secrets.token_urlsafe(16),
+        email=str(data.email),
         username=data.username,
         hashed_password=hash_password(data.password),
+        is_active=True,
     )
     db.add(user)
     db.commit()
@@ -33,11 +41,13 @@ def register(data: UserCreate, db: Session = Depends(get_db)):
 
 @router.post("/login", response_model=Token)
 def login(data: UserLogin, db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.email == data.email))
-    if not user or not verify_password(data.password, user.hashed_password):
+    user = db.scalar(select(User).where(User.email == str(data.email)))
+    if not user or not user.hashed_password:
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not verify_password(data.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
-    token = create_access_token(user.id)
+    token = create_access_token(user.clerk_user_id)
     return Token(access_token=token)
 
 
