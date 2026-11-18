@@ -27,6 +27,7 @@ def test_rest_propose_broadcasts_track_added(client):
     code, host_headers, _, host_token, _ = setup_room(client)
     with client.websocket_connect(f"/rooms/{code}/ws?token={host_token}") as ws:
         assert ws.receive_json()["event"] == "participant_joined"
+        assert ws.receive_json()["event"] == "ROOM_STATE"
         response = propose(client, code, host_headers)
         assert response.status_code == 201
         event = ws.receive_json()
@@ -38,6 +39,7 @@ def test_rest_like_broadcasts_vote_changed_and_queue_updated(client):
     code, host_headers, _, host_token, _ = setup_room(client)
     with client.websocket_connect(f"/rooms/{code}/ws?token={host_token}") as ws:
         assert ws.receive_json()["event"] == "participant_joined"
+        assert ws.receive_json()["event"] == "ROOM_STATE"
         track = propose(client, code, host_headers).json()
         assert ws.receive_json()["event"] == "track_added"
 
@@ -52,6 +54,7 @@ def test_rest_unlike_broadcasts_vote_changed(client):
     code, host_headers, _, host_token, _ = setup_room(client)
     with client.websocket_connect(f"/rooms/{code}/ws?token={host_token}") as ws:
         assert ws.receive_json()["event"] == "participant_joined"
+        assert ws.receive_json()["event"] == "ROOM_STATE"
         track = propose(client, code, host_headers).json()
         assert ws.receive_json()["event"] == "track_added"
 
@@ -68,6 +71,7 @@ def test_rest_skip_broadcasts_current_track(client):
     code, host_headers, _, host_token, _ = setup_room(client)
     with client.websocket_connect(f"/rooms/{code}/ws?token={host_token}") as ws:
         assert ws.receive_json()["event"] == "participant_joined"
+        assert ws.receive_json()["event"] == "ROOM_STATE"
         track = propose(client, code, host_headers).json()
         assert ws.receive_json()["event"] == "track_added"
 
@@ -82,6 +86,7 @@ def test_rest_remove_broadcasts_track_removed(client):
     code, host_headers, _, host_token, _ = setup_room(client)
     with client.websocket_connect(f"/rooms/{code}/ws?token={host_token}") as ws:
         assert ws.receive_json()["event"] == "participant_joined"
+        assert ws.receive_json()["event"] == "ROOM_STATE"
         track = propose(client, code, host_headers).json()
         assert ws.receive_json()["event"] == "track_added"
 
