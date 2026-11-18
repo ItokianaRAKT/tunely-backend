@@ -101,6 +101,14 @@ def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
         ).all()
     ]
     participants = db.scalars(select(Participant).where(Participant.room_id == room.id)).all()
+    # Resolve each participant's account id so clients can recognise
+    # themselves (and the host) in the list.
+    user_ids = {
+        row.username: row.clerk_user_id
+        for row in db.scalars(
+            select(User).where(User.username.in_([p.username for p in participants]))
+        ).all()
+    }
     return {
         "serverTime": now_ms(),
         "code": room.code,
@@ -114,7 +122,13 @@ def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
         "currentTrack": get_current_track_payload(room, db),
         "queue": queue,
         "participants": [
-            {"id": p.id, "username": p.username, "role": p.role} for p in participants
+            {
+                "id": p.id,
+                "username": p.username,
+                "role": p.role,
+                "userId": user_ids.get(p.username),
+            }
+            for p in participants
         ],
     }
 
