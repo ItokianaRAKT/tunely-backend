@@ -69,9 +69,11 @@ def serialize_track(track: Track, db: Session) -> dict[str, Any]:
 
 
 def get_current_track_payload(room: Room, db: Session):
-    if not room.current_track_id:
-        return None
-    track = db.scalar(select(Track).where(Track.id == str(room.current_track_id)))
+    # The live queue marks its current song through tracks.status; the
+    # room.current_track_id column belongs to the legacy REST flow.
+    track = db.scalar(
+        select(Track).where(Track.room_code == room.code, Track.status == "playing")
+    )
     if track is None:
         return None
     return serialize_track(track, db)
@@ -135,12 +137,32 @@ async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Se
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None or room.host_id != user_id:
         return
+    # Remember which queued song is now playing so the queue can mark it
+    # and protect it from removal.
+    track = None
+    track_id = data.get("trackId")
+    if track_id:
+        track = db.scalar(
+            select(Track).where(Track.id == str(track_id), Track.room_code == code)
+        )
+    if track is None and data.get("videoId"):
+        track = db.scalar(
+            select(Track)
+            .where(Track.room_code == code, Track.video_id == str(data.get("videoId")))
+        )
+    if track is not None:
+        for other in db.scalars(
+            select(Track).where(Track.room_code == code, Track.status == "playing")
+        ).all():
+            if other.id != track.id:
+                other.status = "queued"
+        track.status = "playing"
     room.is_playing = True
     room.start_at = now_ms()
     room.paused_at_position = float(data.get("pausedAtPosition", room.paused_at_position) or 0)
     db.commit()
     await broadcast_event(code, "SYNC_PLAY", {
-        "videoId": data.get("videoId") or (room.current_track_id and str(room.current_track_id)),
+        "videoId": data.get("videoId") or (track.video_id if track else None) or "",
         "startAt": room.start_at,
         "pausedAtPosition": room.paused_at_position,
     })
