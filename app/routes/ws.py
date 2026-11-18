@@ -45,6 +45,18 @@ class ConnectionManager:
             except Exception:
                 pass
 
+    async def close_for_user(
+        self, code: str, user_id: str, close_code: int = 4403, reason: str = ""
+    ) -> None:
+        """Close a single participant's socket (4403 = kicked by the host)."""
+        ws = self.active_connections.get(code, {}).get(user_id)
+        if ws is None:
+            return
+        try:
+            await ws.close(code=close_code, reason=reason)
+        except Exception:
+            pass
+
 
 manager = ConnectionManager()
 
@@ -380,6 +392,30 @@ async def handle_update_room_settings(code: str, user_id: str, data: dict[str, A
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
+async def handle_kick_participant(code: str, user_id: str, data: dict[str, Any], db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    username = str(data.get("username") or "")
+    if not username:
+        return
+    participant = db.scalar(
+        select(Participant)
+        .where(Participant.room_id == room.id)
+        .where(Participant.username == username)
+    )
+    # The host — including the caller — can never be kicked.
+    if participant is None or participant.role == "host":
+        return
+    target = db.scalar(select(User).where(User.username == username))
+    db.delete(participant)
+    db.commit()
+    await broadcast_event(code, "participant_kicked", {"username": username})
+    if target is not None:
+        await manager.close_for_user(code, target.clerk_user_id)
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
 @router.websocket("/rooms/{code}/ws")
 async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query(...)):
     db = SessionLocal()
@@ -440,6 +476,8 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
                 await handle_host_skip(code, user_id, db)
             elif event == "UPDATE_ROOM_SETTINGS":
                 await handle_update_room_settings(code, user_id, payload, db)
+            elif event == "KICK_PARTICIPANT":
+                await handle_kick_participant(code, user_id, payload, db)
             elif event == "SKIP":
                 await handle_vote_skip(code, user_id, db)
     except WebSocketDisconnect:
