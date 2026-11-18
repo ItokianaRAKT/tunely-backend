@@ -341,22 +341,28 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
     handle_vote_skip.cache = skip_votes
     room_key = str(room.id)
     skip_votes.setdefault(room_key, set())
-    if queue:
-        next_id = queue[0].id
+    playing_index = next((i for i, t in enumerate(queue) if t.status == "playing"), None)
+    if playing_index is not None and playing_index + 1 < len(queue):
+        next_track = queue[playing_index + 1]
+    elif playing_index is None and queue:
+        next_track = queue[0]
     else:
-        next_id = ""
-    if next_id:
+        next_track = None
+    if next_track is not None:
         skip_votes[room_key].add(user_id)
         if len(skip_votes[room_key]) >= required:
             skip_votes[room_key].clear()
-            if room.current_track_id is None:
-                room.current_track_id = next_id
-            elif str(room.current_track_id) != next_id:
-                room.current_track_id = next_id
+            for queued in queue:
+                if queued.status == "playing":
+                    queued.status = "queued"
+            next_track.status = "playing"
             room.is_playing = True
             room.start_at = now_ms()
             db.commit()
-            await broadcast_event(code, "SYNC_PLAY", {"videoId": next_id, "startAt": room.start_at})
+            await broadcast_event(code, "SYNC_PLAY", {
+                "videoId": next_track.video_id or "",
+                "startAt": room.start_at,
+            })
     await broadcast_event(code, "SKIP_VOTES_UPDATE", {"count": len(skip_votes.get(room_key, set())), "required": required})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
