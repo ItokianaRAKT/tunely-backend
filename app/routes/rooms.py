@@ -23,7 +23,7 @@ from app.schemas.track_proposal import TrackProposalCreate, TrackProposal as Tra
 from app.schemas.vote import VoteResponse
 from app.services.player import skip_to_next
 from app.services.queue import get_queue
-from app.routes.ws import manager
+from app.routes.ws import manager, room_state_payload
 
 router = APIRouter(
     prefix="/rooms",
@@ -82,6 +82,9 @@ def create_room(
     db.add(host)
     db.flush()
 
+    # The creator owns the room: the websocket HOST_PLAY / HOST_PAUSE
+    # handlers authorize against room.host_id (the Clerk user id).
+    new_room.host_id = current_user.clerk_user_id
     new_room.created_by = host.id
     db.commit()
     db.refresh(new_room)
@@ -224,6 +227,11 @@ async def transfer_host(
     participant.role = "guest"
     target.role = "host"
     room.created_by = target.id
+    # Keep the websocket authorization identity (room.host_id) in step with
+    # the REST role so the new host can send HOST_PLAY / HOST_PAUSE.
+    target_user = db.scalar(select(User).where(User.username == target.username))
+    if target_user is not None:
+        room.host_id = target_user.clerk_user_id
     db.commit()
     db.refresh(target)
 
@@ -231,6 +239,7 @@ async def transfer_host(
         "username": target.username,
         "role": target.role,
     })
+    await manager.broadcast(code, "ROOM_STATE", room_state_payload(room, db))
     return target
 
 
