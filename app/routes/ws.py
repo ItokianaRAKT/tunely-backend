@@ -158,6 +158,34 @@ async def handle_host_pause(code: str, user_id: str, data: dict[str, Any], db: S
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
+async def handle_host_seek(code: str, user_id: str, data: dict[str, Any], db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    try:
+        position = float(data.get("position", 0) or 0)
+    except (TypeError, ValueError):
+        return
+    if position < 0:
+        return
+    if room.is_playing and room.start_at:
+        # Rewind the start timestamp so every client recomputes the
+        # playback position from (now - start_at).
+        room.start_at = now_ms() - int(position * 1000)
+        db.commit()
+        current = get_current_track_payload(room, db)
+        await broadcast_event(code, "SYNC_PLAY", {
+            "videoId": (current or {}).get("videoId") or "",
+            "startAt": room.start_at,
+            "pausedAtPosition": 0.0,
+        })
+    else:
+        room.paused_at_position = position
+        db.commit()
+        await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": position})
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
 async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None:
@@ -306,6 +334,8 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
                 await handle_host_play(code, user_id, payload, db)
             elif event == "HOST_PAUSE":
                 await handle_host_pause(code, user_id, payload, db)
+            elif event == "HOST_SEEK":
+                await handle_host_seek(code, user_id, payload, db)
             elif event in {"ADD_TRACK", "PROPOSE_TRACK"}:
                 await handle_add_track(code, user_id, payload, db)
             elif event in {"TOGGLE_VOTE", "LIKE"}:
