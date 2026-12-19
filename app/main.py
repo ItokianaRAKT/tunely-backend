@@ -9,8 +9,8 @@ from app.routes.ws import router as ws_router
 
 app = FastAPI(
     title="Tunely API",
-    description="API de playlist collaborative en temps réel",
-    version="0.3.0",
+    description="Real-time collaborative playlist API",
+    version="0.4.0",
 )
 
 CORS_ORIGINS = [
