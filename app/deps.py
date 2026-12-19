@@ -1,5 +1,3 @@
-import bcrypt
-
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
@@ -12,37 +10,15 @@ from app.models.user import User
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
-
-
-def verify_password(plain: str, hashed: str) -> bool:
-    return bcrypt.checkpw(plain.encode(), hashed.encode())
-
-
-def create_access_token(clerk_user_id: str) -> str:
-    return clerk_user_id
-
-
 def resolve_user_from_token(token: str, db: Session) -> User | None:
-    """Resolve the user behind a bearer or WebSocket query token.
+    """Resolve the user behind a Clerk JWT token.
 
-    Two token flavours are accepted:
-
-    * a real Clerk session JWT — verified against the Clerk JWKS (RS256,
-      issuer/audience/exp); unknown users are auto-provisioned;
-    * the legacy opaque token issued by ``/auth/login`` (the raw
-      ``clerk_user_id``, no dots) — honoured only for an existing user so
-      the seeded dev/test accounts keep working.
+    Verifies the token against Clerk JWKS, then finds or creates the user.
     """
     try:
         payload = get_clerk_token_payload(token)
     except Exception:
-        # Not a verifiable Clerk JWT. Opaque legacy tokens map directly to a
-        # stored clerk_user_id; anything JWT-shaped but invalid is rejected.
-        if "." in token:
-            return None
-        return db.scalar(select(User).where(User.clerk_user_id == token))
+        return None
 
     clerk_user_id = str(payload.get("sub") or "")
     if not clerk_user_id:
@@ -50,9 +26,18 @@ def resolve_user_from_token(token: str, db: Session) -> User | None:
 
     user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
     if user is None:
+        # Auto-provision user from Clerk token
+        # Clerk may provide username in different fields
+        username = (
+            payload.get("username")
+            or payload.get("preferred_username")
+            or f"user_{clerk_user_id[:8]}"
+        )
+        email = payload.get("email") or payload.get("primary_email")
         user = User(
             clerk_user_id=clerk_user_id,
-            username=str(payload.get("username") or f"clerk_{clerk_user_id}")[:100],
+            username=str(username)[:100],
+            email=email,
         )
         db.add(user)
         db.commit()
@@ -76,4 +61,3 @@ def get_current_user(
     if user is None:
         raise credentials_exception
     return user
-

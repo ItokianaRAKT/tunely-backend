@@ -16,11 +16,6 @@ CLERK_JWKS_URL = os.getenv("CLERK_JWKS_URL") or (
     f"{CLERK_ISSUER.rstrip('/')}/.well-known/jwks.json" if CLERK_ISSUER else None
 )
 
-# Compatibility names for legacy imports that still expect JWT constants.
-SECRET_KEY = CLERK_JWKS_URL or "clerk-jwks"
-ALGORITHM = "RS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24
-
 
 def get_clerk_token_payload(token: str) -> dict[str, Any]:
     if not token:

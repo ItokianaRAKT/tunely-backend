@@ -1,27 +1,47 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.track_proposal import TrackProposal
+from app.models.track import Track
 
 
-def get_queue(db: Session, room_id: int) -> list[TrackProposal]:
+def get_queue(db: Session, room_code: str) -> list[Track]:
     """Return tracks ordered by vote_count DESC, then created_at ASC."""
     return list(
         db.scalars(
-            select(TrackProposal)
-            .where(TrackProposal.room_id == room_id)
-            .where(TrackProposal.status == "queued")
-            .order_by(TrackProposal.vote_count.desc(), TrackProposal.created_at.asc())
+            select(Track)
+            .where(Track.room_code == room_code)
+            .where(Track.status == "queued")
+            .order_by(Track.vote_count.desc(), Track.created_at.asc())
         ).all()
     )
 
 
-def is_duplicate_in_queue(db: Session, room_id: int, youtube_id: str) -> bool:
+def is_duplicate_in_queue(db: Session, room_code: str, youtube_id: str) -> bool:
     """Check if a YouTube ID already exists in the active queue."""
     existing = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room_id)
-        .where(TrackProposal.youtube_id == youtube_id)
-        .where(TrackProposal.status == "queued")
+        select(Track)
+        .where(Track.room_code == room_code)
+        .where(Track.youtube_id == youtube_id)
+        .where(Track.status == "queued")
     )
     return existing is not None
+
+
+def get_current_track(db: Session, room_code: str) -> Track | None:
+    """Get the currently playing track."""
+    return db.scalar(
+        select(Track)
+        .where(Track.room_code == room_code)
+        .where(Track.status == "playing")
+    )
+
+
+def get_all_room_tracks(db: Session, room_code: str) -> list[Track]:
+    """Get all tracks for a room ordered by creation time."""
+    return list(
+        db.scalars(
+            select(Track)
+            .where(Track.room_code == room_code)
+            .order_by(Track.created_at.asc())
+        ).all()
+    )
