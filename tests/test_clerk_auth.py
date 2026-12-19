@@ -23,6 +23,7 @@ def test_get_clerk_user_id_from_token(monkeypatch):
         assert kwargs["audience"] == "ap_123"
         return {"sub": "user_123"}
 
+    monkeypatch.setattr(auth_module, "_jwk_client", None)
     monkeypatch.setattr(auth_module.jwt, "PyJWKClient", lambda _url: FakeClient())
     monkeypatch.setattr(auth_module.jwt, "decode", fake_decode)
 

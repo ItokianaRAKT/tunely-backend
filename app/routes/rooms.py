@@ -450,7 +450,11 @@ async def clear_vote(
             detail="Like not found" if value == 1 else "Dislike not found",
         )
 
-    proposal = db.scalar(select(Track).where(Track.id == track_id))
+    proposal = db.scalar(
+        select(Track)
+        .where(Track.id == track_id)
+        .where(Track.room_code == code)
+    )
     if proposal:
         proposal.vote_count -= value
     db.delete(vote)
