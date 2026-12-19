@@ -1,87 +1,78 @@
--- Tunely database schema
--- Generated from SQLAlchemy models
+-- Tunely database schema (Clerk + live queue)
+-- Mirrors the state produced by alembic upgrade head.
 
 BEGIN;
 
--- Users
-CREATE TABLE IF NOT EXISTS users (
-    id SERIAL PRIMARY KEY,
-    email VARCHAR(255) UNIQUE NOT NULL,
-    username VARCHAR(50) UNIQUE NOT NULL,
-    hashed_password VARCHAR(255) NOT NULL,
-    is_active BOOLEAN DEFAULT TRUE,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+CREATE TABLE users (
+    clerk_user_id VARCHAR(64) PRIMARY KEY,
+    email VARCHAR(255) UNIQUE,
+    username VARCHAR(100) NOT NULL UNIQUE,
+    avatar_url VARCHAR(500),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Playlists
-CREATE TABLE IF NOT EXISTS playlists (
+CREATE TABLE rooms (
     id SERIAL PRIMARY KEY,
-    name VARCHAR(100) NOT NULL,
-    description TEXT
+    name VARCHAR(100),
+    code VARCHAR(12) NOT NULL UNIQUE,
+    host_id VARCHAR(64) REFERENCES users(clerk_user_id) ON DELETE SET NULL,
+    player_user_id VARCHAR(64) REFERENCES users(clerk_user_id) ON DELETE SET NULL,
+    mode VARCHAR(10) NOT NULL DEFAULT 'PARTY',
+    is_playing BOOLEAN NOT NULL DEFAULT FALSE,
+    start_at BIGINT,
+    paused_at_position DOUBLE PRECISION NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Tracks
-CREATE TABLE IF NOT EXISTS tracks (
-    id SERIAL PRIMARY KEY,
-    title VARCHAR(200) NOT NULL,
-    artist VARCHAR(200) NOT NULL,
-    youtube_id VARCHAR(20) NOT NULL
-);
-
--- Rooms (without FKs first)
-CREATE TABLE IF NOT EXISTS rooms (
-    id SERIAL PRIMARY KEY,
-    name VARCHAR(100) NOT NULL,
-    code VARCHAR(6) UNIQUE NOT NULL,
-    is_active BOOLEAN DEFAULT TRUE,
-    current_track_id INTEGER,
-    created_by INTEGER,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- Participants
-CREATE TABLE IF NOT EXISTS participants (
-    id SERIAL PRIMARY KEY,
-    username VARCHAR(50) NOT NULL,
+CREATE TABLE room_members (
     room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL REFERENCES users(clerk_user_id) ON DELETE CASCADE,
     role VARCHAR(10) NOT NULL DEFAULT 'guest',
-    joined_at TIMESTAMPTZ DEFAULT NOW(),
-    UNIQUE(room_id, username)
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (room_id, user_id)
 );
 
--- Track proposals
-CREATE TABLE IF NOT EXISTS track_proposals (
+CREATE TABLE tracks (
+    id VARCHAR(36) PRIMARY KEY,
+    room_code VARCHAR(12) REFERENCES rooms(code) ON DELETE CASCADE,
+    title VARCHAR(255) NOT NULL,
+    artist VARCHAR(255) NOT NULL,
+    artwork_url VARCHAR(500),
+    duration_seconds INTEGER NOT NULL DEFAULT 0,
+    video_id VARCHAR(32),
+    youtube_id VARCHAR(32),
+    added_by_user_id VARCHAR(64) REFERENCES users(clerk_user_id) ON DELETE CASCADE,
+    proposed_by_user_id VARCHAR(64) REFERENCES users(clerk_user_id) ON DELETE SET NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'queued',
+    vote_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX ix_tracks_room_code ON tracks(room_code);
+
+CREATE TABLE votes (
     id SERIAL PRIMARY KEY,
-    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-    proposed_by INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
-    title VARCHAR(200) NOT NULL,
-    artist VARCHAR(200) NOT NULL,
-    youtube_id VARCHAR(20) NOT NULL,
-    status VARCHAR(10) DEFAULT 'queued',
-    vote_count INTEGER DEFAULT 0,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    user_id VARCHAR(64) NOT NULL REFERENCES users(clerk_user_id) ON DELETE CASCADE,
+    track_id VARCHAR(36) NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    value INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_vote_user_track UNIQUE (user_id, track_id)
 );
 
--- Votes
-CREATE TABLE IF NOT EXISTS votes (
+CREATE TABLE playlists (
     id SERIAL PRIMARY KEY,
-    proposal_id INTEGER NOT NULL REFERENCES track_proposals(id) ON DELETE CASCADE,
-    user_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
-    value INTEGER NOT NULL DEFAULT 1,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    UNIQUE(proposal_id, user_id)
+    name VARCHAR(100) NOT NULL,
+    description TEXT,
+    owner_id VARCHAR(64) REFERENCES users(clerk_user_id) ON DELETE CASCADE
 );
+CREATE INDEX ix_playlists_owner_id ON playlists(owner_id);
 
--- Playlist tracks (junction)
-CREATE TABLE IF NOT EXISTS playlist_tracks (
+CREATE TABLE playlist_tracks (
     playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-    position INTEGER NOT NULL DEFAULT 0,
+    track_id VARCHAR(36) NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
     PRIMARY KEY (playlist_id, track_id)
 );
-
--- Add circular FKs on rooms
-ALTER TABLE rooms ADD FOREIGN KEY (current_track_id) REFERENCES track_proposals(id);
-ALTER TABLE rooms ADD FOREIGN KEY (created_by) REFERENCES participants(id);
 
 COMMIT;

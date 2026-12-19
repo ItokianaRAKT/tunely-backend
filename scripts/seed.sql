@@ -1,27 +1,27 @@
 -- Tunely seed data
--- Default test user + sample playlist
+-- Clerk users are provisioned by the API from JWTs; these rows are examples.
 
 BEGIN;
 
--- Test user (password: password123)
-INSERT INTO users (email, username, hashed_password)
-VALUES ('test@tunely.com', 'testuser', '$2b$12$ntR6/1zQxHuNK7YLUEpRRehcPX4a43WDmnvfzxTZyUSUCx9/K2LeS');
+INSERT INTO users (clerk_user_id, email, username, is_active)
+VALUES ('user_test123', 'test@tunely.com', 'testuser', TRUE)
+ON CONFLICT (clerk_user_id) DO NOTHING;
 
--- Sample tracks
-INSERT INTO tracks (title, artist, youtube_id) VALUES
-    ('Daylight', 'David Kushner', 'MoN9ql6Yymw'),
-    ('Escapism', 'RAYE', 'nCvjZCPzLJ8'),
-    ('Blinding Lights', 'The Weeknd', '4NRXx6U8ABQ');
+INSERT INTO tracks (id, title, artist, youtube_id, video_id, status)
+VALUES
+    ('11111111-1111-1111-1111-111111111111', 'Daylight', 'David Kushner', 'MoN9ql6Yymw', 'MoN9ql6Yymw', 'queued'),
+    ('22222222-2222-2222-2222-222222222222', 'Escapism', 'RAYE', 'nCvjZCPzLJ8', 'nCvjZCPzLJ8', 'queued'),
+    ('33333333-3333-3333-3333-333333333333', 'Blinding Lights', 'The Weeknd', '4NRXx6U8ABQ', '4NRXx6U8ABQ', 'queued');
 
--- Sample playlist
-INSERT INTO playlists (name, description) VALUES
-    ('Chill Vibes', 'Ambiance détente'),
-    ('Party Mix', 'Pour faire la fête');
+INSERT INTO playlists (name, description, owner_id)
+VALUES
+    ('Chill Vibes', 'Ambiance détente', 'user_test123'),
+    ('Party Mix', 'Pour faire la fête', 'user_test123');
 
--- Link tracks to playlists
-INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES
-    (1, 1, 0),
-    (1, 2, 1),
-    (2, 3, 0);
+INSERT INTO playlist_tracks (playlist_id, track_id, position)
+VALUES
+    (1, '11111111-1111-1111-1111-111111111111', 0),
+    (1, '22222222-2222-2222-2222-222222222222', 1),
+    (2, '33333333-3333-3333-3333-333333333333', 0);
 
 COMMIT;
