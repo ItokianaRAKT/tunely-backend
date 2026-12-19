@@ -18,22 +18,22 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "playlists",
-        sa.Column("owner_id", sa.String(length=64), nullable=True),
-    )
-    op.create_index(op.f("ix_playlists_owner_id"), "playlists", ["owner_id"], unique=False)
-    op.create_foreign_key(
-        "fk_playlists_owner_id_users",
-        "playlists",
-        "users",
-        ["owner_id"],
-        ["clerk_user_id"],
-        ondelete="CASCADE",
-    )
+    with op.batch_alter_table("playlists") as batch_op:
+        batch_op.add_column(sa.Column("owner_id", sa.String(length=64), nullable=True))
+        batch_op.create_index(
+            op.f("ix_playlists_owner_id"), ["owner_id"], unique=False
+        )
+        batch_op.create_foreign_key(
+            "fk_playlists_owner_id_users",
+            "users",
+            ["owner_id"],
+            ["clerk_user_id"],
+            ondelete="CASCADE",
+        )
 
 
 def downgrade() -> None:
-    op.drop_constraint("fk_playlists_owner_id_users", "playlists", type_="foreignkey")
-    op.drop_index(op.f("ix_playlists_owner_id"), table_name="playlists")
-    op.drop_column("playlists", "owner_id")
+    with op.batch_alter_table("playlists") as batch_op:
+        batch_op.drop_constraint("fk_playlists_owner_id_users", type_="foreignkey")
+        batch_op.drop_index(op.f("ix_playlists_owner_id"))
+        batch_op.drop_column("owner_id")
