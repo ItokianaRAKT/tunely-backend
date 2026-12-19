@@ -30,7 +30,7 @@ from app.services.queue import (
     get_all_room_tracks,
     is_duplicate_in_queue,
 )
-from app.routes.ws import manager, room_state_payload
+from app.routes.ws import manager, room_state_payload, serialize_track
 
 router = APIRouter(
     prefix="/rooms",
@@ -124,24 +124,8 @@ def verify_host(code: str, user: User, db: Session) -> Room:
 
 
 def queue_payload(db: Session, room_code: str) -> dict:
-    return {
-        "tracks": [
-            {
-                "id": t.id,
-                "title": t.title,
-                "artist": t.artist,
-                "youtube_id": t.youtube_id,
-                "video_id": t.video_id,
-                "artwork_url": t.artwork_url,
-                "duration_seconds": t.duration_seconds,
-                "vote_count": t.vote_count,
-                "status": t.status,
-                "proposed_by_username": t.proposed_by_username,
-                "created_at": t.created_at.isoformat() if t.created_at else None,
-            }
-            for t in get_all_room_tracks(db, room_code)
-        ]
-    }
+    """Same shape as the WebSocket queue_updated payload."""
+    return {"queue": [serialize_track(t, db) for t in get_all_room_tracks(db, room_code)]}
 
 
 @router.post("/", response_model=RoomSchema, status_code=201)
@@ -361,19 +345,7 @@ async def propose_track(
     db.commit()
     db.refresh(proposal)
 
-    await manager.broadcast(code, "track_added", {
-        "id": proposal.id,
-        "title": proposal.title,
-        "artist": proposal.artist,
-        "youtube_id": proposal.youtube_id,
-        "video_id": proposal.video_id,
-        "artwork_url": proposal.artwork_url,
-        "duration_seconds": proposal.duration_seconds,
-        "vote_count": proposal.vote_count,
-        "status": proposal.status,
-        "proposed_by": current_user.username,
-        "created_at": proposal.created_at.isoformat() if proposal.created_at else None,
-    })
+    await manager.broadcast(code, "track_added", serialize_track(proposal, db))
     await manager.broadcast(code, "queue_updated", queue_payload(db, room.code))
     return proposal
 
@@ -407,7 +379,7 @@ async def remove_track(
 
     db.delete(proposal)
     db.commit()
-    await manager.broadcast(code, "track_removed", {"track_id": track_id})
+    await manager.broadcast(code, "track_removed", {"trackId": track_id})
     await manager.broadcast(code, "queue_updated", queue_payload(db, code))
     return {"message": "Track removed", "track_id": track_id}
 
@@ -424,7 +396,6 @@ async def set_vote(
     db: Session,
     code: str,
     user_id: str,
-    username: str,
     track_id: str,
     value: int,
 ) -> int:
@@ -456,10 +427,10 @@ async def set_vote(
     db.commit()
 
     await manager.broadcast(code, "vote_changed", {
-        "track_id": track_id,
-        "vote_count": proposal.vote_count,
+        "trackId": track_id,
+        "voteCount": proposal.vote_count,
         "value": value,
-        "username": username,
+        "userId": user_id,
     })
     await manager.broadcast(code, "queue_updated", queue_payload(db, code))
     return proposal.vote_count
@@ -469,7 +440,6 @@ async def clear_vote(
     db: Session,
     code: str,
     user_id: str,
-    username: str,
     track_id: str,
     value: int,
 ) -> int:
@@ -487,10 +457,10 @@ async def clear_vote(
     db.commit()
 
     await manager.broadcast(code, "vote_changed", {
-        "track_id": track_id,
-        "vote_count": proposal.vote_count if proposal else 0,
+        "trackId": track_id,
+        "voteCount": proposal.vote_count if proposal else 0,
         "value": value,
-        "username": username,
+        "userId": user_id,
     })
     await manager.broadcast(code, "queue_updated", queue_payload(db, code))
     return proposal.vote_count if proposal else 0
@@ -504,7 +474,7 @@ async def like_track(
     current_user: User = Depends(get_current_user),
 ):
     verify_room_access(code, current_user, db)
-    vote_count = await set_vote(db, code, current_user.clerk_user_id, current_user.username, track_id, 1)
+    vote_count = await set_vote(db, code, current_user.clerk_user_id, track_id, 1)
     return VoteResponse(message="Liked", vote_count=vote_count)
 
 
@@ -516,7 +486,7 @@ async def unlike_track(
     current_user: User = Depends(get_current_user),
 ):
     verify_room_access(code, current_user, db)
-    vote_count = await clear_vote(db, code, current_user.clerk_user_id, current_user.username, track_id, 1)
+    vote_count = await clear_vote(db, code, current_user.clerk_user_id, track_id, 1)
     return VoteResponse(message="Unliked", vote_count=vote_count)
 
 
@@ -528,7 +498,7 @@ async def dislike_track(
     current_user: User = Depends(get_current_user),
 ):
     verify_room_access(code, current_user, db)
-    vote_count = await set_vote(db, code, current_user.clerk_user_id, current_user.username, track_id, -1)
+    vote_count = await set_vote(db, code, current_user.clerk_user_id, track_id, -1)
     return VoteResponse(message="Disliked", vote_count=vote_count)
 
 
@@ -540,7 +510,7 @@ async def undislike_track(
     current_user: User = Depends(get_current_user),
 ):
     verify_room_access(code, current_user, db)
-    vote_count = await clear_vote(db, code, current_user.clerk_user_id, current_user.username, track_id, -1)
+    vote_count = await clear_vote(db, code, current_user.clerk_user_id, track_id, -1)
     return VoteResponse(message="Undisliked", vote_count=vote_count)
 
 
@@ -580,13 +550,15 @@ async def skip_to_next_track(
 
     next_track = skip_to_next(db, room)
 
-    await manager.broadcast(code, "current_track_changed", {
-        "id": next_track.id if next_track else None,
-        "title": next_track.title if next_track else None,
-        "artist": next_track.artist if next_track else None,
-        "youtube_id": next_track.youtube_id if next_track else None,
-        "video_id": next_track.video_id if next_track else None,
-    })
+    if next_track:
+        await manager.broadcast(code, "SYNC_PLAY", {
+            "videoId": next_track.video_id or "",
+            "startAt": room.start_at,
+            "pausedAtPosition": 0.0,
+        })
+    else:
+        await manager.broadcast(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
+    await manager.broadcast(code, "ROOM_STATE", room_state_payload(room, db))
     await manager.broadcast(code, "queue_updated", queue_payload(db, code))
 
     if next_track:
