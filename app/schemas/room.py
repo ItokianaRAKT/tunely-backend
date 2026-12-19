@@ -58,7 +58,7 @@ class TrackQueueItem(BaseModel):
     duration_seconds: int
     vote_count: int
     status: str
-    proposed_by: Optional[str] = None
+    proposed_by_username: Optional[str] = None
     created_at: datetime
 
 

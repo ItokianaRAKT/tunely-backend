@@ -41,6 +41,10 @@ class Track(Base):
     room: Mapped["Room | None"] = relationship(back_populates="tracks")
     added_by: Mapped["User | None"] = relationship(foreign_keys=[added_by_user_id])
     proposed_by: Mapped["User | None"] = relationship(foreign_keys=[proposed_by_user_id])
+
+    @property
+    def proposed_by_username(self) -> str | None:
+        return self.proposed_by.username if self.proposed_by else None
     playlists: Mapped[list["Playlist"]] = relationship(
         secondary="playlist_tracks",
         back_populates="tracks",
