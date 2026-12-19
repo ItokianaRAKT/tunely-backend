@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_user
 from app.models.room import Room
+from app.models.room_member import RoomMember
 from app.models.track import Track
 from app.models.user import User
 from app.models.vote import Vote
@@ -59,50 +60,50 @@ def get_room_by_code(code: str, db: Session) -> Room:
 
 
 def get_room_participants(code: str, db: Session) -> list[RoomParticipant]:
-    """Get room participants from WebSocket connections and room host."""
+    """Get room participants from persisted membership, host included."""
     room = get_room_by_code(code, db)
-    # For REST, we derive participants from tracks and room host
-    # The authoritative participant list comes from WS connections
-    participants = []
-
-    # Add host
-    if room.host_id:
-        host_user = db.scalar(select(User).where(User.clerk_user_id == room.host_id))
-        if host_user:
-            participants.append(RoomParticipant(
-                username=host_user.username,
-                role="host",
-                user_id=host_user.clerk_user_id
-            ))
-
-    # Add other users who have proposed tracks
-    track_proposers = db.scalars(
-        select(User)
-        .join(Track, Track.proposed_by_user_id == User.clerk_user_id)
-        .where(Track.room_code == room.code)
-        .where(Track.proposed_by_user_id != room.host_id)
-        .distinct()
+    members = db.scalars(
+        select(RoomMember)
+        .join(User, User.clerk_user_id == RoomMember.user_id)
+        .where(RoomMember.room_id == room.id)
     ).all()
 
-    for user in track_proposers:
-        participants.append(RoomParticipant(
-            username=user.username,
-            role="guest",
-            user_id=user.clerk_user_id
-        ))
+    participants = [
+        RoomParticipant(
+            username=member.user.username,
+            role="host" if member.user_id == room.host_id else member.role,
+            user_id=member.user_id,
+        )
+        for member in members
+    ]
+
+    # The host is always a participant, even on rooms predating room_members.
+    if room.host_id and not any(p.user_id == room.host_id for p in participants):
+        host = db.scalar(select(User).where(User.clerk_user_id == room.host_id))
+        if host:
+            participants.insert(0, RoomParticipant(
+                username=host.username, role="host", user_id=host.clerk_user_id
+            ))
 
     return participants
 
 
 def verify_room_access(code: str, user: User, db: Session) -> Room:
-    """Verify user has access to room (is host or has proposed a track)."""
+    """Verify the user is host, a persisted member, or a track proposer."""
     room = get_room_by_code(code, db)
 
-    # Host has access
     if room.host_id == user.clerk_user_id:
         return room
 
-    # Check if user has proposed a track in this room
+    member = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == user.clerk_user_id)
+    )
+    if member:
+        return room
+
+    # Rooms created before room_members existed still expose track proposers.
     has_track = db.scalar(
         select(Track)
         .where(Track.room_code == code)
@@ -153,6 +154,10 @@ def create_room(
 
     new_room = Room(name=room.name, code=code, is_active=True, host_id=current_user.clerk_user_id)
     db.add(new_room)
+    db.flush()
+    db.add(RoomMember(
+        room_id=new_room.id, user_id=current_user.clerk_user_id, role="host"
+    ))
     db.commit()
     db.refresh(new_room)
     return new_room
@@ -208,10 +213,19 @@ async def join_room(
     if not room.is_active:
         raise HTTPException(status_code=400, detail="Room is no longer active")
 
-    # For REST, joining just means verifying access - actual presence is via WS
+    role = "host" if room.host_id == current_user.clerk_user_id else "guest"
+    member = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == current_user.clerk_user_id)
+    )
+    if member is None:
+        db.add(RoomMember(room_id=room.id, user_id=current_user.clerk_user_id, role=role))
+        db.commit()
+
     participant = RoomParticipant(
         username=current_user.username,
-        role="host" if room.host_id == current_user.clerk_user_id else "guest",
+        role=role,
         user_id=current_user.clerk_user_id,
     )
     await manager.broadcast(code, "participant_joined", {
@@ -236,6 +250,15 @@ async def leave_room(
             detail="Transfer the host role to another participant before leaving",
         )
 
+    member = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == current_user.clerk_user_id)
+    )
+    if member:
+        db.delete(member)
+        db.commit()
+
     username = current_user.username
     await manager.broadcast(code, "participant_left", {"username": username})
     return {"message": "Left room", "code": code}
@@ -254,19 +277,33 @@ async def transfer_host(
     if not target_user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    # Verify target user is in the room (has proposed a track or is host)
-    has_track = db.scalar(
-        select(Track)
-        .where(Track.room_code == code)
-        .where(Track.proposed_by_user_id == target_user.clerk_user_id)
+    member = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == target_user.clerk_user_id)
     )
-    if not has_track and room.host_id != target_user.clerk_user_id:
-        raise HTTPException(status_code=404, detail="Participant not found in this room")
+    if not member and room.host_id != target_user.clerk_user_id:
+        has_track = db.scalar(
+            select(Track)
+            .where(Track.room_code == code)
+            .where(Track.proposed_by_user_id == target_user.clerk_user_id)
+        )
+        if not has_track:
+            raise HTTPException(status_code=404, detail="Participant not found in this room")
 
     if target_user.clerk_user_id == current_user.clerk_user_id:
         raise HTTPException(status_code=400, detail="You are already the host")
 
     room.host_id = target_user.clerk_user_id
+    if member:
+        member.role = "host"
+    old_host = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == current_user.clerk_user_id)
+    )
+    if old_host:
+        old_host.role = "guest"
     db.commit()
 
     target_participant = RoomParticipant(
