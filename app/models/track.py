@@ -29,13 +29,18 @@ class Track(Base):
     added_by_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.clerk_user_id", ondelete="CASCADE"), nullable=True
     )
+    proposed_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.clerk_user_id", ondelete="SET NULL"), nullable=True
+    )
     status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False)
+    vote_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
     room: Mapped["Room | None"] = relationship(back_populates="tracks")
-    added_by: Mapped["User | None"] = relationship()
+    added_by: Mapped["User | None"] = relationship(foreign_keys=[added_by_user_id])
+    proposed_by: Mapped["User | None"] = relationship(foreign_keys=[proposed_by_user_id])
     playlists: Mapped[list["Playlist"]] = relationship(
         secondary="playlist_tracks",
         back_populates="tracks",
