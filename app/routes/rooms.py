@@ -23,7 +23,12 @@ from app.schemas.room import (
 )
 from app.schemas.vote import VoteResponse
 from app.services.player import skip_to_next
-from app.services.queue import get_queue, get_current_track, get_all_room_tracks, is_duplicate_in_queue
+from app.services.queue import (
+    get_queue,
+    get_current_track as find_current_track,
+    get_all_room_tracks,
+    is_duplicate_in_queue,
+)
 from app.routes.ws import manager, room_state_payload
 
 router = APIRouter(
@@ -130,7 +135,7 @@ def queue_payload(db: Session, room_code: str) -> dict:
                 "duration_seconds": t.duration_seconds,
                 "vote_count": t.vote_count,
                 "status": t.status,
-                "proposed_by": t.proposed_by.username if t.proposed_by else None,
+                "proposed_by_username": t.proposed_by_username,
                 "created_at": t.created_at.isoformat() if t.created_at else None,
             }
             for t in get_all_room_tracks(db, room_code)
@@ -286,9 +291,7 @@ def get_room_tracks(
     current_user: User = Depends(get_current_user),
 ):
     verify_room_access(code, current_user, db)
-    room = get_room_by_code(code, db)
-    tracks = get_all_room_tracks(db, room.code)
-    return tracks
+    return get_queue(db, code)
 
 
 @router.post("/{code}/tracks", response_model=TrackQueueItem, status_code=201)
@@ -512,7 +515,7 @@ def get_current_track(
 ):
     verify_room_access(code, current_user, db)
 
-    track = get_current_track(db, code)
+    track = find_current_track(db, code)
     if not track:
         return {"track": None}
 
