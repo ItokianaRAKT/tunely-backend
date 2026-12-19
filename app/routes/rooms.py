@@ -215,7 +215,7 @@ async def join_room(
     await manager.broadcast(code, "participant_joined", {
         "username": participant.username,
         "role": participant.role,
-        "user_id": participant.user_id,
+        "userId": participant.user_id,
     })
     return participant
 
@@ -299,7 +299,7 @@ async def transfer_host(
     await manager.broadcast(code, "host_transferred", {
         "username": target_user.username,
         "role": "host",
-        "user_id": target_user.clerk_user_id,
+        "userId": target_user.clerk_user_id,
     })
     await manager.broadcast(code, "ROOM_STATE", room_state_payload(room, db))
     return target_participant
