@@ -12,12 +12,23 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.deps import resolve_user_from_token
 from app.models.room import Room
+from app.models.room_member import RoomMember
 from app.models.track import Track
 from app.models.user import User
 from app.models.vote import Vote
 from app.services.innertube import resolve_track_metadata
 
 router = APIRouter()
+
+MAX_MESSAGE_BYTES = 16 * 1024
+
+
+def as_float(value: Any, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
 
 
 class ConnectionManager:
@@ -119,18 +130,23 @@ def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
             .order_by(Track.created_at.asc())
         ).all()
     ]
-    participants = manager.get_participants(room.code)
-    # Ensure host is in participants list
-    if room.host_id:
+    participants = [
+        {"user_id": member.user_id, "username": member.user.username, "role": member.role}
+        for member in db.scalars(
+            select(RoomMember)
+            .join(User, User.clerk_user_id == RoomMember.user_id)
+            .where(RoomMember.room_id == room.id)
+        ).all()
+    ]
+    # Rooms predating room_members still need their host listed.
+    if room.host_id and not any(p["user_id"] == room.host_id for p in participants):
         host_user = db.scalar(select(User).where(User.clerk_user_id == room.host_id))
         if host_user:
-            host_exists = any(p["user_id"] == room.host_id for p in participants)
-            if not host_exists:
-                participants.insert(0, {
-                    "user_id": room.host_id,
-                    "username": host_user.username,
-                    "role": "host",
-                })
+            participants.insert(0, {
+                "user_id": room.host_id,
+                "username": host_user.username,
+                "role": "host",
+            })
 
     return {
         "serverTime": now_ms(),
@@ -196,7 +212,9 @@ async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Se
         track.status = "playing"
     room.is_playing = True
     room.start_at = now_ms()
-    room.paused_at_position = float(data.get("pausedAtPosition", room.paused_at_position) or 0)
+    room.paused_at_position = as_float(
+        data.get("pausedAtPosition"), room.paused_at_position
+    )
     db.commit()
     await broadcast_event(code, "SYNC_PLAY", {
         "videoId": data.get("videoId") or (track.video_id if track else None) or "",
@@ -211,7 +229,9 @@ async def handle_host_pause(code: str, user_id: str, data: dict[str, Any], db: S
     if room is None or room.host_id != user_id:
         return
     room.is_playing = False
-    room.paused_at_position = float(data.get("pausedAtPosition", room.paused_at_position) or 0)
+    room.paused_at_position = as_float(
+        data.get("pausedAtPosition"), room.paused_at_position
+    )
     db.commit()
     await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": room.paused_at_position})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
@@ -221,10 +241,7 @@ async def handle_host_seek(code: str, user_id: str, data: dict[str, Any], db: Se
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None or room.host_id != user_id:
         return
-    try:
-        position = float(data.get("position", 0) or 0)
-    except (TypeError, ValueError):
-        return
+    position = as_float(data.get("position"), 0.0)
     if position < 0:
         return
     if room.is_playing and room.start_at:
@@ -253,7 +270,7 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
     if not title:
         return
     if not video_id:
-        resolved = resolve_track_metadata(title, artist)
+        resolved = await asyncio.to_thread(resolve_track_metadata, title, artist)
         if resolved is None:
             return
         video_id = resolved["video_id"]
@@ -273,7 +290,7 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
         title=title,
         artist=artist,
         artwork_url=data.get("artworkUrl") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
-        duration_seconds=int(data.get("durationSeconds") or 0),
+        duration_seconds=max(0, int(as_float(data.get("durationSeconds"), 0.0))),
         video_id=str(video_id),
         youtube_id=str(video_id),
         proposed_by_user_id=user_id,
@@ -289,6 +306,8 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
 
 async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
+    if room is None:
+        return
     # Allow host or proposer to remove
     track_id = str(data.get("trackId") or "")
     if not track_id:
@@ -349,7 +368,7 @@ async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: 
     if room is None:
         return
     track_id = data.get("trackId") or data.get("track_id")
-    value = int(data.get("value", 0))
+    value = int(as_float(data.get("value"), 0))
     if not track_id or value not in {1, -1}:
         return
     track = db.scalar(select(Track).where(Track.id == str(track_id), Track.room_code == room.code))
@@ -388,16 +407,16 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None:
         return
-    # Get participants from WS connections + host
-    participants = manager.get_participants(code)
-    # Add host if not in WS
-    if room.host_id and not any(p["user_id"] == room.host_id for p in participants):
-        host_user = db.scalar(select(User).where(User.clerk_user_id == room.host_id))
-        if host_user:
-            participants.append({"user_id": room.host_id, "username": host_user.username, "role": "host"})
-
-    required = max(1, math.ceil(len(participants) * 0.5))
-    queue = db.scalars(select(Track).where(Track.room_code == room.code).order_by(Track.created_at.asc())).all()
+    members = db.scalars(
+        select(RoomMember.user_id).where(RoomMember.room_id == room.id)
+    ).all()
+    required = max(1, math.ceil(len(members) * 0.5))
+    queue = db.scalars(
+        select(Track)
+        .where(Track.room_code == room.code)
+        .where(Track.status.in_(("queued", "playing")))
+        .order_by(Track.vote_count.desc(), Track.created_at.asc())
+    ).all()
     playing_index = next((i for i, t in enumerate(queue) if t.status == "playing"), None)
     next_track = None
     if playing_index is not None and playing_index + 1 < len(queue):
@@ -406,12 +425,14 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
         next_track = queue[0]
 
     if next_track is not None:
+        if user_id not in members:
+            return
         _vote_skip_state[code].add(user_id)
         if len(_vote_skip_state[code]) >= required:
             _vote_skip_state[code].clear()
             for queued in queue:
                 if queued.status == "playing":
-                    queued.status = "queued"
+                    queued.status = "played"
             next_track.status = "playing"
             room.is_playing = True
             room.start_at = now_ms()
@@ -454,14 +475,23 @@ async def handle_kick_participant(code: str, user_id: str, data: dict[str, Any],
     target_username = str(data.get("username") or "")
     if not target_username:
         return
-    # Cannot kick host
-    target_user = db.scalar(select(User).where(User.username == target_username))
-    if not target_user or target_user.clerk_user_id == room.host_id:
+    # The target must be a room member, and the host cannot kick themselves.
+    target_member = db.scalar(
+        select(RoomMember)
+        .join(User, User.clerk_user_id == RoomMember.user_id)
+        .where(RoomMember.room_id == room.id)
+        .where(User.username == target_username)
+    )
+    if not target_member or target_member.user_id == room.host_id:
         return
-    # Disconnect their WS if connected
-    if target_user.clerk_user_id in manager.active_connections.get(code, {}):
-        await manager.close_for_user(code, target_user.clerk_user_id)
-    # Broadcast kick event
+    target_id = target_member.user_id
+    db.delete(target_member)
+    db.commit()
+    # Disconnect their WS if connected; remove state first so the resulting
+    # disconnect does not emit a second participant_left event.
+    if target_id in manager.active_connections.get(code, {}):
+        await manager.close_for_user(code, target_id)
+    manager.disconnect(code, target_id)
     await broadcast_event(code, "participant_kicked", {"username": target_username})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
@@ -480,16 +510,28 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
         if not room:
             await websocket.close(code=4004, reason="Room not found")
             return
-        # Check if user is host or has a track in the room
+        membership = db.scalar(
+            select(RoomMember)
+            .where(RoomMember.room_id == room.id)
+            .where(RoomMember.user_id == user.clerk_user_id)
+        )
         is_host = room.host_id == user.clerk_user_id
         has_track = db.scalar(
             select(Track)
             .where(Track.room_code == code)
             .where(Track.proposed_by_user_id == user.clerk_user_id)
         )
-        if not is_host and not has_track:
+        if not is_host and not membership and not has_track:
             await websocket.close(code=4003, reason="You are not in this room")
             return
+
+        if membership is None:
+            membership = RoomMember(
+                room_id=room.id, user_id=user.clerk_user_id, role="guest"
+            )
+            db.add(membership)
+        membership.role = "host" if is_host else membership.role
+        db.commit()
 
         username = user.username
         user_id = user.clerk_user_id
@@ -500,9 +542,11 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
 
         while True:
             raw = await websocket.receive_text()
+            if len(raw.encode("utf-8")) > MAX_MESSAGE_BYTES:
+                continue
             try:
                 message = json.loads(raw)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError):
                 continue
             if not isinstance(message, dict):
                 continue
@@ -534,8 +578,10 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
             elif event == "SKIP":
                 await handle_vote_skip(code, user_id, db)
     except WebSocketDisconnect:
+        pass
+    finally:
         if user_id:
             manager.disconnect(code, user_id)
-            await broadcast_event(code, "participant_left", {"username": username})
-    finally:
+            if username:
+                await broadcast_event(code, "participant_left", {"username": username})
         db.close()
