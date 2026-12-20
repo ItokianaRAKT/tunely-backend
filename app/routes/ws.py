@@ -398,7 +398,11 @@ async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: 
     value = int(as_float(data.get("value"), 0))
     if not track_id or value not in {1, -1}:
         return
-    track = db.scalar(select(Track).where(Track.id == str(track_id), Track.room_code == room.code))
+    track = db.scalar(
+        select(Track)
+        .where(Track.id == str(track_id), Track.room_code == room.code)
+        .where(Track.status == "queued")
+    )
     if track is None:
         return
     existing = db.scalar(
