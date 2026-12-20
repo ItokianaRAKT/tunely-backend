@@ -171,6 +171,20 @@ def get_user_from_token(token: str, db: Session) -> User | None:
     return resolve_user_from_token(token, db)
 
 
+def _is_room_member(db: Session, room: Room, user_id: str) -> bool:
+    if room.host_id == user_id:
+        return True
+    member = db.scalar(
+        select(RoomMember).where(RoomMember.room_id == room.id, RoomMember.user_id == user_id)
+    )
+    if member:
+        return True
+    has_track = db.scalar(
+        select(Track).where(Track.room_code == room.code, Track.proposed_by_user_id == user_id)
+    )
+    return has_track is not None
+
+
 async def broadcast_event(code: str, event: str, data: dict[str, Any] | None = None):
     payload = {"event": event, "data": {**(data or {}), "serverTime": now_ms()}}
     if code not in manager.active_connections:
@@ -265,7 +279,7 @@ async def handle_host_seek(code: str, user_id: str, data: dict[str, Any], db: Se
 
 async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
-    if room is None:
+    if room is None or not _is_room_member(db, room, user_id):
         return
     title = str(data.get("title") or "").strip()
     artist = str(data.get("artist") or "Unknown artist").strip()
@@ -309,7 +323,7 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
 
 async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
-    if room is None:
+    if room is None or not _is_room_member(db, room, user_id):
         return
     # Allow host or proposer to remove
     track_id = str(data.get("trackId") or "")
@@ -368,7 +382,7 @@ async def handle_host_skip(code: str, user_id: str, db: Session):
 
 async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
-    if room is None:
+    if room is None or not _is_room_member(db, room, user_id):
         return
     track_id = data.get("trackId") or data.get("track_id")
     value = int(as_float(data.get("value"), 0))
@@ -408,7 +422,7 @@ _vote_skip_state: dict[str, set[str]] = defaultdict(set)
 
 async def handle_vote_skip(code: str, user_id: str, db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
-    if room is None:
+    if room is None or not _is_room_member(db, room, user_id):
         return
     members = db.scalars(
         select(RoomMember.user_id).where(RoomMember.room_id == room.id)
