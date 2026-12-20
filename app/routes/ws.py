@@ -306,7 +306,7 @@ async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db:
     db.delete(track)
     db.commit()
     await broadcast_event(code, "track_removed", {"trackId": track_id})
-    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in db.scalars(select(Track).where(Track.room_code == room.code)).all()]})
+    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
