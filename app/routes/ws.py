@@ -38,8 +38,8 @@ class ConnectionManager:
         # Track participant info per room: user_id -> {username, role}
         self.participants: dict[str, dict[str, dict]] = defaultdict(dict)
 
-    async def connect(self, websocket: WebSocket, code: str, user_id: str, username: str, role: str):
-        await websocket.accept()
+    async def connect(self, websocket: WebSocket, code: str, user_id: str, username: str, role: str, subprotocol: str | None = None):
+        await websocket.accept(subprotocol=subprotocol)
         self.active_connections.setdefault(code, {})[user_id] = websocket
         self.participants[code][user_id] = {"username": username, "role": role}
 
@@ -497,13 +497,34 @@ async def handle_kick_participant(code: str, user_id: str, data: dict[str, Any],
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
+def _extract_ws_token(websocket: WebSocket, token: str | None) -> str | None:
+    if token:
+        return token
+    # Browser client sends the Clerk JWT as a Sec-WebSocket-Protocol value.
+    header = websocket.headers.get("sec-websocket-protocol") or ""
+    for part in header.split(","):
+        candidate = part.strip()
+        if candidate:
+            return candidate
+    return None
+
+
 @router.websocket("/rooms/{code}/ws")
-async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query(...)):
+async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None = Query(None)):
     db = SessionLocal()
     username = None
     user_id = None
+    subprotocol = None
     try:
-        user = get_user_from_token(token, db)
+        raw_token = _extract_ws_token(websocket, token)
+        # If the token came from the subprotocol header, echo it back on accept.
+        header = websocket.headers.get("sec-websocket-protocol") or ""
+        if raw_token and raw_token in [p.strip() for p in header.split(",") if p.strip()]:
+            subprotocol = raw_token
+        if not raw_token:
+            await websocket.close(code=4001, reason="Missing token")
+            return
+        user = get_user_from_token(raw_token, db)
         if not user:
             await websocket.close(code=4001, reason="Invalid token")
             return
@@ -537,7 +558,7 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
         username = user.username
         user_id = user.clerk_user_id
         role = "host" if is_host else "guest"
-        await manager.connect(websocket, code, user_id, username, role)
+        await manager.connect(websocket, code, user_id, username, role, subprotocol=subprotocol)
         await broadcast_event(code, "participant_joined", {"username": username, "role": role, "userId": user_id})
         await websocket.send_text(json.dumps({"event": "ROOM_STATE", "data": room_state_payload(room, db)}))
 
