@@ -278,19 +278,20 @@ async def handle_host_seek(code: str, user_id: str, data: dict[str, Any], db: Se
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
-async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Session):
+async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Session) -> str | None:
+    """Add a track; return an error code for the sender when it is refused."""
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None or not _is_room_member(db, room, user_id):
-        return
+        return "NOT_A_MEMBER"
     title = str(data.get("title") or "").strip()
     artist = str(data.get("artist") or "Unknown artist").strip() or "Unknown artist"
     video_id = data.get("videoId") or data.get("youtubeId")
     if not title:
-        return
+        return "MISSING_TITLE"
     if not video_id:
         resolved = await asyncio.to_thread(resolve_track_metadata, title, artist)
         if resolved is None:
-            return
+            return "TRACK_NOT_FOUND"
         video_id = resolved["video_id"]
         title = resolved["title"]
         artist = resolved["artist"]
@@ -303,7 +304,7 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
         .where(Track.status.in_(("queued", "playing")))
     )
     if existing:
-        return
+        return "DUPLICATE_TRACK"
     track = Track(
         room_code=room.code,
         title=title,
@@ -322,6 +323,7 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
     await broadcast_event(code, "track_added", serialize_track(track, db))
     await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_all_room_tracks(db, room.code)]})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+    return None
 
 
 async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db: Session):
@@ -634,7 +636,12 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
             elif event == "HOST_SEEK":
                 await handle_host_seek(code, user_id, payload, db)
             elif event in {"ADD_TRACK", "PROPOSE_TRACK"}:
-                await handle_add_track(code, user_id, payload, db)
+                error = await handle_add_track(code, user_id, payload, db)
+                if error:
+                    await websocket.send_text(json.dumps({
+                        "event": "ERROR",
+                        "data": {"action": "ADD_TRACK", "code": error, "serverTime": now_ms()},
+                    }))
             elif event == "REMOVE_TRACK":
                 await handle_remove_track(code, user_id, payload, db)
             elif event in {"TOGGLE_VOTE", "LIKE"}:

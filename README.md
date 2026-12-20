@@ -143,7 +143,7 @@ Connect to `/rooms/{code}/ws` with the Clerk JWT as the WebSocket subprotocol (`
 
 Incoming: `HOST_PLAY`, `HOST_PAUSE`, `HOST_SEEK`, `HOST_SKIP`, `ADD_TRACK` / `PROPOSE_TRACK`, `REMOVE_TRACK`, `TOGGLE_VOTE` / `LIKE`, `UNLIKE` / `DISLIKE`, `VOTE_SKIP` / `SKIP`, `UPDATE_ROOM_SETTINGS`, `KICK_PARTICIPANT`.
 
-Outgoing: `ROOM_STATE`, `SYNC_PLAY`, `SYNC_PAUSE`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `SKIP_VOTES_UPDATE`, `ROOM_SETTINGS_UPDATED`, `participant_joined`, `participant_left`, `participant_kicked`, `host_transferred`, `room_closed`.
+Outgoing: `ROOM_STATE`, `ERROR` (sent only to the sender: `{action, code}`, e.g. `ADD_TRACK` with `TRACK_NOT_FOUND`, `DUPLICATE_TRACK`, `MISSING_TITLE`, `NOT_A_MEMBER`), `SYNC_PLAY`, `SYNC_PAUSE`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `SKIP_VOTES_UPDATE`, `ROOM_SETTINGS_UPDATED`, `participant_joined`, `participant_left`, `participant_kicked`, `host_transferred`, `room_closed`.
 
 The equivalent REST actions emit the same events, with camelCase payload keys (`trackId`, `voteCount`, `userId`, `queue`) and a `serverTime` field.
 

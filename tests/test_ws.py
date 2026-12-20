@@ -68,3 +68,19 @@ def test_host_sees_self_and_can_add_track(client, auth_headers):
         }))
         queue = receive(socket, "queue_updated")["queue"]
         assert [t["videoId"] for t in queue] == ["FGBhQbmPwH8"]
+
+
+def test_add_track_errors_are_sent_to_the_sender(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(ws_module, "resolve_track_metadata", lambda title, artist: None)
+    room = create_room(client, auth_headers)
+    with client.websocket_connect(f"/rooms/{room['code']}/ws", subprotocols=[token_of(auth_headers)]) as socket:
+        receive(socket, "ROOM_STATE")
+        socket.send_text(json.dumps({"event": "ADD_TRACK", "data": {"title": "zzzz", "artist": "nobody"}}))
+        error = receive(socket, "ERROR")
+        assert (error["action"], error["code"]) == ("ADD_TRACK", "TRACK_NOT_FOUND")
+
+        track = {"title": "One More Time", "artist": "Daft Punk", "videoId": "FGBhQbmPwH8"}
+        socket.send_text(json.dumps({"event": "ADD_TRACK", "data": track}))
+        receive(socket, "queue_updated")
+        socket.send_text(json.dumps({"event": "ADD_TRACK", "data": track}))
+        assert receive(socket, "ERROR")["code"] == "DUPLICATE_TRACK"
