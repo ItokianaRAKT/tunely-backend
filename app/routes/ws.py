@@ -179,6 +179,9 @@ async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Se
             .where(Track.room_code == code, Track.video_id == str(data.get("videoId")))
         )
     if track is not None:
+        if track.status != "playing":
+            # Skip votes were cast against the track that is being replaced.
+            _vote_skip_state.pop(code, None)
         for other in db.scalars(
             select(Track).where(Track.room_code == code, Track.status == "playing")
         ).all():

@@ -241,3 +241,34 @@ def test_participants_and_skip_votes_only_count_connected_people(client, auth_he
         votes = receive(host, "SKIP_VOTES_UPDATE")
         assert (votes["count"], votes["required"]) == (0, 1)
         assert receive(host, "ROOM_STATE")["currentTrack"]["videoId"] == "aaaaaaaaaaa"
+
+
+def test_skip_votes_reset_when_the_host_plays_another_track(client, auth_headers, second_user_headers):
+    from app.database import SessionLocal
+
+    with SessionLocal() as db:
+        db.add(User(clerk_user_id="user_test789", username="thirduser", email="third@example.com"))
+        db.commit()
+    third_headers = {"Authorization": f"Bearer {create_test_token('user_test789', 'thirduser')}"}
+    room = create_room(client, auth_headers)
+    code = room["code"]
+    path = f"/rooms/{code}/ws"
+    for headers in (second_user_headers, third_headers):
+        client.post(f"/rooms/{code}/join", headers=headers)
+    with client.websocket_connect(path, subprotocols=[token_of(auth_headers)]) as host, \
+            client.websocket_connect(path, subprotocols=[token_of(second_user_headers)]) as second, \
+            client.websocket_connect(path, subprotocols=[token_of(third_headers)]) as third:
+        receive(second, "ROOM_STATE")
+        receive(third, "ROOM_STATE")
+        ids = add_tracks(host, "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc")
+        send_and_get_state(host, "HOST_PLAY", {"trackId": ids["aaaaaaaaaaa"]})
+
+        second.send_text(json.dumps({"event": "VOTE_SKIP", "data": {}}))
+        votes = receive(second, "SKIP_VOTES_UPDATE")
+        assert (votes["count"], votes["required"]) == (1, 2)
+
+        send_and_get_state(host, "HOST_PLAY", {"trackId": ids["bbbbbbbbbbb"]})
+        third.send_text(json.dumps({"event": "VOTE_SKIP", "data": {}}))
+        # Read on `second`: it already consumed the first update, third has not.
+        votes = receive(second, "SKIP_VOTES_UPDATE")
+        assert (votes["count"], votes["required"]) == (1, 2)
