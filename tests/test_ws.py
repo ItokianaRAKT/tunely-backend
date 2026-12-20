@@ -84,3 +84,16 @@ def test_add_track_errors_are_sent_to_the_sender(client, auth_headers, monkeypat
         receive(socket, "queue_updated")
         socket.send_text(json.dumps({"event": "ADD_TRACK", "data": track}))
         assert receive(socket, "ERROR")["code"] == "DUPLICATE_TRACK"
+
+
+def test_failing_command_reports_error_and_keeps_socket_open(client, auth_headers):
+    room = create_room(client, auth_headers)
+    with client.websocket_connect(f"/rooms/{room['code']}/ws", subprotocols=[token_of(auth_headers)]) as socket:
+        receive(socket, "ROOM_STATE")
+        socket.send_text(json.dumps({"event": "LIKE", "data": ["not", "an", "object"]}))
+        error = receive(socket, "ERROR")
+        assert (error["action"], error["code"]) == ("LIKE", "SERVER_ERROR")
+
+        track = {"title": "One More Time", "artist": "Daft Punk", "videoId": "FGBhQbmPwH8"}
+        socket.send_text(json.dumps({"event": "ADD_TRACK", "data": track}))
+        assert len(receive(socket, "queue_updated")["queue"]) == 1

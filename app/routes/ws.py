@@ -629,35 +629,44 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
             event = str(message.get("event") or "").upper()
             payload = message.get("data") or {}
 
-            if event == "HOST_PLAY":
-                await handle_host_play(code, user_id, payload, db)
-            elif event == "HOST_PAUSE":
-                await handle_host_pause(code, user_id, payload, db)
-            elif event == "HOST_SEEK":
-                await handle_host_seek(code, user_id, payload, db)
-            elif event in {"ADD_TRACK", "PROPOSE_TRACK"}:
-                error = await handle_add_track(code, user_id, payload, db)
-                if error:
-                    await websocket.send_text(json.dumps({
-                        "event": "ERROR",
-                        "data": {"action": "ADD_TRACK", "code": error, "serverTime": now_ms()},
-                    }))
-            elif event == "REMOVE_TRACK":
-                await handle_remove_track(code, user_id, payload, db)
-            elif event in {"TOGGLE_VOTE", "LIKE"}:
-                await handle_toggle_vote(code, user_id, {**payload, "value": 1}, db)
-            elif event in {"UNLIKE", "DISLIKE"}:
-                await handle_toggle_vote(code, user_id, {**payload, "value": -1}, db)
-            elif event == "VOTE_SKIP":
-                await handle_vote_skip(code, user_id, db)
-            elif event == "HOST_SKIP":
-                await handle_host_skip(code, user_id, db)
-            elif event == "UPDATE_ROOM_SETTINGS":
-                await handle_update_room_settings(code, user_id, payload, db)
-            elif event == "KICK_PARTICIPANT":
-                await handle_kick_participant(code, user_id, payload, db)
-            elif event == "SKIP":
-                await handle_vote_skip(code, user_id, db)
+            error: str | None = None
+            try:
+                if event == "HOST_PLAY":
+                    await handle_host_play(code, user_id, payload, db)
+                elif event == "HOST_PAUSE":
+                    await handle_host_pause(code, user_id, payload, db)
+                elif event == "HOST_SEEK":
+                    await handle_host_seek(code, user_id, payload, db)
+                elif event in {"ADD_TRACK", "PROPOSE_TRACK"}:
+                    error = await handle_add_track(code, user_id, payload, db)
+                elif event == "REMOVE_TRACK":
+                    await handle_remove_track(code, user_id, payload, db)
+                elif event in {"TOGGLE_VOTE", "LIKE"}:
+                    await handle_toggle_vote(code, user_id, {**payload, "value": 1}, db)
+                elif event in {"UNLIKE", "DISLIKE"}:
+                    await handle_toggle_vote(code, user_id, {**payload, "value": -1}, db)
+                elif event == "VOTE_SKIP":
+                    await handle_vote_skip(code, user_id, db)
+                elif event == "HOST_SKIP":
+                    await handle_host_skip(code, user_id, db)
+                elif event == "UPDATE_ROOM_SETTINGS":
+                    await handle_update_room_settings(code, user_id, payload, db)
+                elif event == "KICK_PARTICIPANT":
+                    await handle_kick_participant(code, user_id, payload, db)
+                elif event == "SKIP":
+                    await handle_vote_skip(code, user_id, db)
+            except WebSocketDisconnect:
+                raise
+            except Exception:
+                # One failing command must not drop the socket: undo it and tell the sender.
+                db.rollback()
+                logger.exception("Room %s command %s failed", code, event)
+                error = "SERVER_ERROR"
+            if error:
+                await websocket.send_text(json.dumps({
+                    "event": "ERROR",
+                    "data": {"action": event, "code": error, "serverTime": now_ms()},
+                }))
     except WebSocketDisconnect:
         pass
     except Exception:
