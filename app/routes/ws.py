@@ -102,13 +102,14 @@ def serialize_track(track: Track, db: Session) -> dict[str, Any]:
         "id": track.id,
         "title": track.title,
         "artist": track.artist,
-        "videoId": track.video_id,
+        "videoId": track.video_id or track.youtube_id,
         "artworkUrl": track.artwork_url,
         "durationSeconds": track.duration_seconds,
         "score": track.vote_count,
         "youtubeId": track.youtube_id,
         "status": track.status,
         "proposedBy": track.proposed_by.username if track.proposed_by else None,
+        "proposedByUserId": track.proposed_by_user_id,
         "createdAt": track.created_at.isoformat() if track.created_at else None,
     }
 
