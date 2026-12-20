@@ -319,7 +319,7 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
     db.commit()
     db.refresh(track)
     await broadcast_event(code, "track_added", serialize_track(track, db))
-    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in db.scalars(select(Track).where(Track.room_code == room.code)).all()]})
+    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_all_room_tracks(db, room.code)]})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -427,7 +427,7 @@ async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: 
         "value": value,
         "userId": user_id,
     })
-    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in db.scalars(select(Track).where(Track.room_code == room.code)).all()]})
+    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_all_room_tracks(db, room.code)]})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
