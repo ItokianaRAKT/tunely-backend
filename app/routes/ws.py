@@ -650,8 +650,11 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
     except WebSocketDisconnect:
         pass
     finally:
+        was_connected = False
         if user_id:
+            # Only announce leave if this socket is still the active one.
+            was_connected = manager.active_connections.get(code, {}).get(user_id) is websocket
             manager.disconnect(code, user_id)
-            if username:
-                await broadcast_event(code, "participant_left", {"username": username})
+        if was_connected and username:
+            await broadcast_event(code, "participant_left", {"username": username})
         db.close()
