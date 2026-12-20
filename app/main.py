@@ -13,10 +13,12 @@ app = FastAPI(
     version="0.4.0",
 )
 
+_cors_env = os.getenv("CORS_ORIGINS", "").strip()
 CORS_ORIGINS = [
-    origin.strip()
-    for origin in os.getenv("CORS_ORIGINS", "*").split(",")
-    if origin.strip()
+    origin.strip() for origin in _cors_env.split(",") if origin.strip()
+] if _cors_env else [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
 ]
 
 app.add_middleware(

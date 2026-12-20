@@ -50,7 +50,7 @@ cp .env.example .env
 | `CLERK_ISSUER` | Clerk issuer, used to derive the JWKS URL | yes | — |
 | `CLERK_AUDIENCE` | Expected JWT audience | no | — |
 | `CLERK_JWKS_URL` | Explicit JWKS URL override | no | `{CLERK_ISSUER}/.well-known/jwks.json` |
-| `CORS_ORIGINS` | Comma-separated allowed origins | no | `*` |
+| `CORS_ORIGINS` | Comma-separated allowed origins | no | `http://localhost:5173,http://127.0.0.1:5173` |
 
 `CLERK_ISSUER` and `CLERK_AUDIENCE` are required for token verification; without them every authenticated request is rejected.
 

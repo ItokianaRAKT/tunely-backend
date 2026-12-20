@@ -111,7 +111,7 @@ def test_cors_header_present_for_origin(client, auth_headers):
     created = client.post(
         "/playlists/",
         json={"name": "Cors"},
-        headers={**auth_headers, "Origin": "http://localhost:3000"},
+        headers={**auth_headers, "Origin": "http://localhost:5173"},
     )
     assert created.status_code == 201
     assert created.headers.get("access-control-allow-origin")
