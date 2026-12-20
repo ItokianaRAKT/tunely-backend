@@ -17,6 +17,7 @@ from app.models.track import Track
 from app.models.user import User
 from app.models.vote import Vote
 from app.services.innertube import resolve_track_metadata
+from app.services.queue import get_all_room_tracks
 
 router = APIRouter()
 
