@@ -117,7 +117,7 @@ Playlists are private to their owner.
 | `POST` | `/playlists/{id}/tracks` | Add a track |
 | `DELETE` | `/playlists/{id}/tracks/{track_id}` | Remove a track |
 
-### Rooms & Queue
+### Rooms
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -127,15 +127,6 @@ Playlists are private to their owner.
 | `POST` | `/rooms/{code}/join` | Join a room and persist membership |
 | `POST` | `/rooms/{code}/leave` | Leave (host must transfer first) |
 | `POST` | `/rooms/{code}/transfer` | Transfer host role by username |
-| `GET` | `/rooms/{code}/tracks` | Queue sorted by votes, then age |
-| `POST` | `/rooms/{code}/tracks` | Propose a track |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}` | Remove a queued track (proposer or host) |
-| `POST` | `/rooms/{code}/tracks/{track_id}/like` | Upvote (+1) |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}/like` | Remove upvote |
-| `POST` | `/rooms/{code}/tracks/{track_id}/dislike` | Downvote (-1) |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}/dislike` | Remove downvote |
-| `GET` | `/rooms/{code}/current` | Currently playing track |
-| `POST` | `/rooms/{code}/current/next` | Skip to next track (host only) |
 
 ### WebSocket events
 
@@ -147,7 +138,7 @@ Outgoing: `ROOM_STATE`, `ERROR` (sent only to the sender: `{action, code}`, e.g.
 
 `ROOM_STATE.participants` lists the people currently connected (several devices of one account count once), and the vote-skip majority is taken among them.
 
-The equivalent REST actions emit the same events, with camelCase payload keys (`trackId`, `voteCount`, `userId`, `queue`) and a `serverTime` field.
+Queue, votes and playback go through the WebSocket only. The REST room actions emit `participant_joined` (join), `participant_left` (leave), `host_transferred` + `ROOM_STATE` (transfer) and `room_closed` (delete). Payload keys are camelCase and every payload carries `serverTime`.
 
 ## Project Structure
 
@@ -166,7 +157,7 @@ tunely-api/
 │   │   ├── rooms.py         # rooms, queue, votes, skip
 │   │   └── ws.py            # WebSocket manager + handlers
 │   ├── schemas/             # Pydantic request/response models
-│   └── services/            # Queue + player helpers
+│   └── services/            # Queue ordering + YouTube lookup
 ├── alembic/versions/        # Schema migrations
 ├── scripts/                 # Reset, schema reference and seed data
 ├── tests/                   # pytest suite (SQLite)

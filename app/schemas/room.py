@@ -1,4 +1,3 @@
-from datetime import datetime
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
@@ -44,25 +43,3 @@ class RoomState(Room):
     queue: list[dict] = []
     participants: list[RoomParticipant] = []
     server_time: int
-
-
-class TrackQueueItem(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: str
-    title: str
-    artist: str
-    youtube_id: Optional[str] = None
-    video_id: Optional[str] = None
-    artwork_url: Optional[str] = None
-    duration_seconds: int
-    vote_count: int
-    status: str
-    proposed_by_username: Optional[str] = None
-    created_at: datetime
-
-
-class TrackProposalCreate(BaseModel):
-    title: str
-    artist: str
-    youtube_id: str
