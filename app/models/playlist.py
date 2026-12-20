@@ -7,7 +7,6 @@ from app.database import Base
 
 if TYPE_CHECKING:
     from app.models.track import Track
-    from app.models.user import User
 
 
 class Playlist(Base):
@@ -20,7 +19,6 @@ class Playlist(Base):
         ForeignKey("users.clerk_user_id", ondelete="CASCADE"), nullable=True, index=True
     )
 
-    owner: Mapped["User | None"] = relationship()
     tracks: Mapped[list["Track"]] = relationship(
         secondary="playlist_tracks",
         back_populates="playlists",

@@ -36,10 +36,3 @@ class Room(BaseModel):
 
 class RoomDetail(Room):
     participants: list[RoomParticipant] = []
-
-
-class RoomState(Room):
-    current_track: Optional[dict] = None
-    queue: list[dict] = []
-    participants: list[RoomParticipant] = []
-    server_time: int

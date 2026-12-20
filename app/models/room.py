@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -32,7 +32,6 @@ class Room(Base):
     )
 
     host: Mapped["User | None"] = relationship(foreign_keys=[host_id])
-    player: Mapped["User | None"] = relationship(foreign_keys=[player_user_id])
     tracks: Mapped[list["Track"]] = relationship(
         back_populates="room",
         cascade="all, delete-orphan",
