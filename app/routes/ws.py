@@ -188,11 +188,11 @@ async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Se
             if other.id != track.id:
                 other.status = "queued"
         track.status = "playing"
+    position = max(0.0, as_float(data.get("pausedAtPosition"), room.paused_at_position))
     room.is_playing = True
-    room.start_at = now_ms()
-    room.paused_at_position = as_float(
-        data.get("pausedAtPosition"), room.paused_at_position
-    )
+    # Clients play from (now - startAt), so the resume offset is folded into startAt.
+    room.start_at = now_ms() - int(position * 1000)
+    room.paused_at_position = position
     db.commit()
     await broadcast_event(code, "SYNC_PLAY", {
         "videoId": data.get("videoId") or (track.video_id if track else None) or "",

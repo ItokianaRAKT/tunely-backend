@@ -272,3 +272,17 @@ def test_skip_votes_reset_when_the_host_plays_another_track(client, auth_headers
         # Read on `second`: it already consumed the first update, third has not.
         votes = receive(second, "SKIP_VOTES_UPDATE")
         assert (votes["count"], votes["required"]) == (1, 2)
+
+
+def test_host_play_resumes_at_the_requested_position(client, auth_headers):
+    room = create_room(client, auth_headers)
+    with client.websocket_connect(f"/rooms/{room['code']}/ws", subprotocols=[token_of(auth_headers)]) as host:
+        receive(host, "ROOM_STATE")
+        ids = add_tracks(host, "aaaaaaaaaaa")
+        host.send_text(json.dumps({
+            "event": "HOST_PLAY",
+            "data": {"trackId": ids["aaaaaaaaaaa"], "pausedAtPosition": 60},
+        }))
+        sync = receive(host, "SYNC_PLAY")
+        # Clients compute the position as (now - startAt): it must already be 60 s.
+        assert abs((sync["serverTime"] - sync["startAt"]) / 1000 - 60) < 1
