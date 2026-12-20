@@ -36,29 +36,38 @@ def as_float(value: Any, default: float) -> float:
 
 class ConnectionManager:
     def __init__(self):
-        self.active_connections: dict[str, dict[str, WebSocket]] = {}
+        # room code -> user id -> open sockets (one account may use several devices)
+        self.active_connections: dict[str, dict[str, set[WebSocket]]] = {}
 
     def connect(self, websocket: WebSocket, code: str, user_id: str):
-        self.active_connections.setdefault(code, {})[user_id] = websocket
+        self.active_connections.setdefault(code, {}).setdefault(user_id, set()).add(websocket)
 
-    def disconnect(self, code: str, user_id: str):
-        if code not in self.active_connections:
-            return
-        self.active_connections[code].pop(user_id, None)
-        if not self.active_connections[code]:
-            del self.active_connections[code]
+    def disconnect(self, code: str, user_id: str, websocket: WebSocket | None = None) -> bool:
+        """Forget one socket (or all of the user's); True when the user has none left."""
+        users = self.active_connections.get(code, {})
+        sockets = users.get(user_id, set())
+        if websocket is None:
+            sockets.clear()
+        else:
+            sockets.discard(websocket)
+        if not sockets:
+            users.pop(user_id, None)
+        if not users:
+            self.active_connections.pop(code, None)
+        return not sockets
+
+    def sockets(self, code: str) -> list[WebSocket]:
+        return [ws for sockets in self.active_connections.get(code, {}).values() for ws in sockets]
 
     async def close_for_user(
         self, code: str, user_id: str, close_code: int = 4403, reason: str = ""
     ) -> None:
-        """Close a single participant's socket (4403 = kicked by the host)."""
-        ws = self.active_connections.get(code, {}).get(user_id)
-        if ws is None:
-            return
-        try:
-            await ws.close(code=close_code, reason=reason)
-        except Exception:
-            pass
+        """Close every socket of one participant (4403 = kicked by the host)."""
+        for ws in list(self.active_connections.get(code, {}).get(user_id, ())):
+            try:
+                await ws.close(code=close_code, reason=reason)
+            except Exception:
+                pass
 
 
 manager = ConnectionManager()
@@ -152,9 +161,7 @@ def _is_room_member(db: Session, room: Room, user_id: str) -> bool:
 
 async def broadcast_event(code: str, event: str, data: dict[str, Any] | None = None):
     payload = {"event": event, "data": {**(data or {}), "serverTime": now_ms()}}
-    if code not in manager.active_connections:
-        return
-    for ws in list(manager.active_connections.get(code, {}).values()):
+    for ws in manager.sockets(code):
         try:
             await ws.send_text(json.dumps(payload))
         except Exception:
@@ -479,8 +486,7 @@ async def handle_kick_participant(code: str, user_id: str, data: dict[str, Any],
     db.commit()
     # Disconnect their WS if connected; remove state first so the resulting
     # disconnect does not emit a second participant_left event.
-    if target_id in manager.active_connections.get(code, {}):
-        await manager.close_for_user(code, target_id)
+    await manager.close_for_user(code, target_id)
     manager.disconnect(code, target_id)
     await broadcast_event(code, "participant_kicked", {"username": target_username})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
@@ -618,11 +624,10 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
         except Exception:
             pass
     finally:
-        was_connected = False
-        if user_id:
-            # Only announce leave if this socket is still the active one.
-            was_connected = manager.active_connections.get(code, {}).get(user_id) is websocket
-            manager.disconnect(code, user_id)
-        if was_connected and username:
+        left = False
+        # A kicked socket is already unregistered; other devices keep the user present.
+        if user_id and websocket in manager.active_connections.get(code, {}).get(user_id, ()):
+            left = manager.disconnect(code, user_id, websocket)
+        if left and username:
             await broadcast_event(code, "participant_left", {"username": username})
         db.close()

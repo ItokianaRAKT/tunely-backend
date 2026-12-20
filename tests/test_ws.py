@@ -180,3 +180,41 @@ def events_until(socket, last_event):
     while not events or events[-1] != last_event:
         events.append(json.loads(socket.receive_text())["event"])
     return events
+
+
+
+def events_until_marker(socket):
+    """Events received before the sender-only ERROR answering a blank ADD_TRACK."""
+    socket.send_text(json.dumps({"event": "ADD_TRACK", "data": {"title": ""}}))
+    return events_until(socket, "ERROR")
+
+
+def test_same_account_on_two_devices_keeps_both_updated(client, auth_headers):
+    room = create_room(client, auth_headers)
+    path = f"/rooms/{room['code']}/ws"
+    token = token_of(auth_headers)
+    with client.websocket_connect(path, subprotocols=[token]) as laptop:
+        receive(laptop, "ROOM_STATE")
+        with client.websocket_connect(path, subprotocols=[token]) as phone:
+            receive(phone, "ROOM_STATE")
+            add_tracks(phone, "aaaaaaaaaaa")
+            assert "track_added" in events_until_marker(laptop)
+        # Closing the phone must not announce the user as gone to the laptop.
+        assert "participant_left" not in events_until_marker(laptop)
+
+
+def test_kick_closes_every_device_of_the_participant(client, auth_headers, second_user_headers):
+    room = create_room(client, auth_headers)
+    code = room["code"]
+    client.post(f"/rooms/{code}/join", headers=second_user_headers)
+    path = f"/rooms/{code}/ws"
+    with client.websocket_connect(path, subprotocols=[token_of(auth_headers)]) as host, \
+            client.websocket_connect(path, subprotocols=[token_of(second_user_headers)]) as tab1, \
+            client.websocket_connect(path, subprotocols=[token_of(second_user_headers)]) as tab2:
+        receive(host, "ROOM_STATE")
+        host.send_text(json.dumps({"event": "KICK_PARTICIPANT", "data": {"username": "seconduser"}}))
+        for tab in (tab1, tab2):
+            with pytest.raises(WebSocketDisconnect) as closed:
+                while True:
+                    tab.receive_text()
+            assert closed.value.code == 4403
