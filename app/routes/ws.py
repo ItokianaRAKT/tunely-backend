@@ -591,6 +591,9 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
         manager.connect(websocket, code, user_id, username, role)
         await broadcast_event(code, "participant_joined", {"username": username, "role": role, "userId": user_id})
         await websocket.send_text(json.dumps({"event": "ROOM_STATE", "data": room_state_payload(room, db)}))
+        # Between messages the session must hold no connection and no cached rows:
+        # a socket lives for hours, and other sessions change the room meanwhile.
+        db.close()
 
         while True:
             raw = await websocket.receive_text()
@@ -643,6 +646,7 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
                     "event": "ERROR",
                     "data": {"action": event, "code": error, "serverTime": now_ms()},
                 }))
+            db.close()
     except WebSocketDisconnect:
         pass
     except Exception:

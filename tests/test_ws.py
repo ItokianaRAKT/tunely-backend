@@ -143,3 +143,40 @@ def test_queue_follows_votes_and_skips_pick_the_top_track(client, auth_headers):
         # The played track leaves the queue; the best waiting one plays next.
         assert state["currentTrack"]["videoId"] == "aaaaaaaaaaa"
         assert video_ids(state) == ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+
+
+def test_idle_socket_releases_its_database_connection(client, auth_headers):
+    from app.database import engine
+
+    room = create_room(client, auth_headers)
+    with client.websocket_connect(f"/rooms/{room['code']}/ws", subprotocols=[token_of(auth_headers)]) as socket:
+        receive(socket, "ROOM_STATE")
+        assert engine.pool.checkedout() == 0
+        send_and_get_state(socket, "HOST_PAUSE", {"pausedAtPosition": 3})
+        assert engine.pool.checkedout() == 0
+
+
+def test_new_host_controls_the_room_after_a_transfer(client, auth_headers, second_user_headers):
+    room = create_room(client, auth_headers)
+    code = room["code"]
+    client.post(f"/rooms/{code}/join", headers=second_user_headers)
+    with client.websocket_connect(f"/rooms/{code}/ws", subprotocols=[token_of(second_user_headers)]) as guest:
+        receive(guest, "ROOM_STATE")
+        response = client.post(f"/rooms/{code}/transfer", json={"username": "seconduser"}, headers=auth_headers)
+        assert response.status_code == 200, response.text
+        receive(guest, "ROOM_STATE")
+
+        guest.send_text(json.dumps({"event": "HOST_PAUSE", "data": {"pausedAtPosition": 12}}))
+        # A trailing command that always answers, so a refused pause fails instead of hanging.
+        guest.send_text(json.dumps({
+            "event": "ADD_TRACK",
+            "data": {"title": "x", "artist": "y", "videoId": "zzzzzzzzzzz"},
+        }))
+        assert "SYNC_PAUSE" in events_until(guest, "track_added")
+
+
+def events_until(socket, last_event):
+    events = []
+    while not events or events[-1] != last_event:
+        events.append(json.loads(socket.receive_text())["event"])
+    return events
