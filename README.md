@@ -139,6 +139,8 @@ Playlists are private to their owner.
 
 ### WebSocket events
 
+Connect to `/rooms/{code}/ws` with the Clerk JWT as the WebSocket subprotocol (`new WebSocket(url, token)`); the server echoes it back. The socket is always accepted first, then closed with `4001` (missing or invalid token), `4004` (room not found), `4003` (not a member), `4403` (kicked) or `1011` (server error).
+
 Incoming: `HOST_PLAY`, `HOST_PAUSE`, `HOST_SEEK`, `HOST_SKIP`, `ADD_TRACK` / `PROPOSE_TRACK`, `REMOVE_TRACK`, `TOGGLE_VOTE` / `LIKE`, `UNLIKE` / `DISLIKE`, `VOTE_SKIP` / `SKIP`, `UPDATE_ROOM_SETTINGS`, `KICK_PARTICIPANT`.
 
 Outgoing: `ROOM_STATE`, `SYNC_PLAY`, `SYNC_PAUSE`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `SKIP_VOTES_UPDATE`, `ROOM_SETTINGS_UPDATED`, `participant_joined`, `participant_left`, `participant_kicked`, `host_transferred`, `room_closed`.

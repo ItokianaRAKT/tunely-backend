@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import math
 import time
 from typing import Any
@@ -20,6 +21,7 @@ from app.services.innertube import resolve_track_metadata
 from app.services.queue import get_all_room_tracks
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_BYTES = 16 * 1024
 
@@ -38,8 +40,7 @@ class ConnectionManager:
         # Track participant info per room: user_id -> {username, role}
         self.participants: dict[str, dict[str, dict]] = defaultdict(dict)
 
-    async def connect(self, websocket: WebSocket, code: str, user_id: str, username: str, role: str, subprotocol: str | None = None):
-        await websocket.accept(subprotocol=subprotocol)
+    def connect(self, websocket: WebSocket, code: str, user_id: str, username: str, role: str):
         self.active_connections.setdefault(code, {})[user_id] = websocket
         self.participants[code][user_id] = {"username": username, "role": role}
 
@@ -569,6 +570,9 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
         header = websocket.headers.get("sec-websocket-protocol") or ""
         if raw_token and raw_token in [p.strip() for p in header.split(",") if p.strip()]:
             subprotocol = raw_token
+        # Accept before validating: a close sent before accept reaches the
+        # browser as 1006, hiding the 4001/4003/4004 reason from the client.
+        await websocket.accept(subprotocol=subprotocol)
         if not raw_token:
             await websocket.close(code=4001, reason="Missing token")
             return
@@ -606,7 +610,7 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
         username = user.username
         user_id = user.clerk_user_id
         role = "host" if is_host else "guest"
-        await manager.connect(websocket, code, user_id, username, role, subprotocol=subprotocol)
+        manager.connect(websocket, code, user_id, username, role)
         await broadcast_event(code, "participant_joined", {"username": username, "role": role, "userId": user_id})
         await websocket.send_text(json.dumps({"event": "ROOM_STATE", "data": room_state_payload(room, db)}))
 
@@ -649,6 +653,12 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
                 await handle_vote_skip(code, user_id, db)
     except WebSocketDisconnect:
         pass
+    except Exception:
+        logger.exception("Room %s socket failed", code)
+        try:
+            await websocket.close(code=1011, reason="Internal error")
+        except Exception:
+            pass
     finally:
         was_connected = False
         if user_id:
