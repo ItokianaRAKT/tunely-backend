@@ -492,17 +492,24 @@ async def handle_update_room_settings(code: str, user_id: str, data: dict[str, A
     if "mode" in data and data["mode"] in {"PARTY", "REMOTE"}:
         room.mode = str(data["mode"])
     if "playerUserId" in data:
-        # Verify the player user exists and is in the room
-        player_user = db.scalar(select(User).where(User.clerk_user_id == data["playerUserId"]))
-        if player_user:
-            # Check if user is in room (has track or is host)
+        player_user_id = data.get("playerUserId")
+        if player_user_id in (None, ""):
+            room.player_user_id = None
+        else:
+            target_id = str(player_user_id)
+            member = db.scalar(
+                select(RoomMember)
+                .where(RoomMember.room_id == room.id)
+                .where(RoomMember.user_id == target_id)
+            )
+            is_host_target = room.host_id == target_id
             has_track = db.scalar(
                 select(Track)
                 .where(Track.room_code == code)
-                .where(Track.proposed_by_user_id == player_user.clerk_user_id)
+                .where(Track.proposed_by_user_id == target_id)
             )
-            if has_track or room.host_id == player_user.clerk_user_id:
-                room.player_user_id = data["playerUserId"]
+            if member or is_host_target or has_track:
+                room.player_user_id = target_id
     db.commit()
     await broadcast_event(code, "ROOM_SETTINGS_UPDATED", {"mode": room.mode, "playerUserId": room.player_user_id})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
