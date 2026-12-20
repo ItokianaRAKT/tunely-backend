@@ -349,20 +349,30 @@ async def handle_host_skip(code: str, user_id: str, db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None or room.host_id != user_id:
         return
-    queue = db.scalars(
+    tracks = db.scalars(
         select(Track).where(Track.room_code == code).order_by(Track.created_at.asc())
     ).all()
-    playing_index = next((i for i, t in enumerate(queue) if t.status == "playing"), None)
+    playing_index = next((i for i, t in enumerate(tracks) if t.status == "playing"), None)
     next_track = None
-    if playing_index is not None and playing_index + 1 < len(queue):
-        next_track = queue[playing_index + 1]
-    elif playing_index is None and queue:
-        next_track = queue[0]
-    for queued in queue:
+    if playing_index is not None:
+        for t in tracks[playing_index + 1:]:
+            if t.status == "queued":
+                next_track = t
+                break
+    if next_track is None:
+        # No current playing track: start first queued by vote score.
+        next_track = db.scalar(
+            select(Track)
+            .where(Track.room_code == code, Track.status == "queued")
+            .order_by(Track.vote_count.desc(), Track.created_at.asc())
+        )
+    for queued in tracks:
         if queued.status == "playing":
-            queued.status = "queued"
+            queued.status = "played"
+    _vote_skip_state.pop(code, None)
     if next_track is None:
         room.is_playing = False
+        room.start_at = None
         room.paused_at_position = 0.0
         db.commit()
         await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
@@ -373,7 +383,7 @@ async def handle_host_skip(code: str, user_id: str, db: Session):
         room.paused_at_position = 0.0
         db.commit()
         await broadcast_event(code, "SYNC_PLAY", {
-            "videoId": next_track.video_id or "",
+            "videoId": next_track.video_id or next_track.youtube_id or "",
             "startAt": room.start_at,
             "pausedAtPosition": 0.0,
         })
@@ -427,38 +437,47 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
     members = db.scalars(
         select(RoomMember.user_id).where(RoomMember.room_id == room.id)
     ).all()
+    if not members and room.host_id:
+        members = [room.host_id]
+    if user_id not in members:
+        return
     required = max(1, math.ceil(len(members) * 0.5))
-    queue = db.scalars(
+    current = db.scalar(
+        select(Track).where(Track.room_code == code, Track.status == "playing")
+    )
+    next_track = db.scalar(
         select(Track)
-        .where(Track.room_code == room.code)
-        .where(Track.status.in_(("queued", "playing")))
+        .where(Track.room_code == code, Track.status == "queued")
         .order_by(Track.vote_count.desc(), Track.created_at.asc())
-    ).all()
-    playing_index = next((i for i, t in enumerate(queue) if t.status == "playing"), None)
-    next_track = None
-    if playing_index is not None and playing_index + 1 < len(queue):
-        next_track = queue[playing_index + 1]
-    elif playing_index is None and queue:
-        next_track = queue[0]
+    )
 
-    if next_track is not None:
-        if user_id not in members:
-            return
-        _vote_skip_state[code].add(user_id)
-        if len(_vote_skip_state[code]) >= required:
-            _vote_skip_state[code].clear()
-            for queued in queue:
-                if queued.status == "playing":
-                    queued.status = "played"
+    _vote_skip_state[code].add(user_id)
+    count = len(_vote_skip_state[code])
+    if count >= required:
+        _vote_skip_state[code].clear()
+        count = 0
+        if current:
+            current.status = "played"
+        if next_track is not None:
             next_track.status = "playing"
             room.is_playing = True
             room.start_at = now_ms()
+            room.paused_at_position = 0.0
             db.commit()
             await broadcast_event(code, "SYNC_PLAY", {
-                "videoId": next_track.video_id or "",
+                "videoId": next_track.video_id or next_track.youtube_id or "",
                 "startAt": room.start_at,
+                "pausedAtPosition": 0.0,
             })
-    await broadcast_event(code, "SKIP_VOTES_UPDATE", {"count": len(_vote_skip_state.get(code, set())), "required": required})
+        else:
+            room.is_playing = False
+            room.start_at = None
+            room.paused_at_position = 0.0
+            db.commit()
+            await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
+    else:
+        db.commit()
+    await broadcast_event(code, "SKIP_VOTES_UPDATE", {"count": count, "required": required})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
