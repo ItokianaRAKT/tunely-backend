@@ -138,15 +138,6 @@ def resolve_track_metadata(
     }
 
 
-def search_video_id(
-    title: str,
-    artist: str | None = None,
-    *,
-    max_duration_seconds: int = DEFAULT_MAX_DURATION_SECONDS,
-) -> str | None:
-    return resolve_youtube_video_id(title, artist, max_duration_seconds=max_duration_seconds)
-
-
 def build_youtube_watch_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
@@ -157,5 +148,4 @@ __all__ = [
     "fetch_youtube_video_metadata",
     "resolve_track_metadata",
     "resolve_youtube_video_id",
-    "search_video_id",
 ]

@@ -7,7 +7,7 @@ from typing import Any
 from collections import defaultdict
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
@@ -37,45 +37,16 @@ def as_float(value: Any, default: float) -> float:
 class ConnectionManager:
     def __init__(self):
         self.active_connections: dict[str, dict[str, WebSocket]] = {}
-        # Track participant info per room: user_id -> {username, role}
-        self.participants: dict[str, dict[str, dict]] = defaultdict(dict)
 
-    def connect(self, websocket: WebSocket, code: str, user_id: str, username: str, role: str):
+    def connect(self, websocket: WebSocket, code: str, user_id: str):
         self.active_connections.setdefault(code, {})[user_id] = websocket
-        self.participants[code][user_id] = {"username": username, "role": role}
 
     def disconnect(self, code: str, user_id: str):
         if code not in self.active_connections:
             return
         self.active_connections[code].pop(user_id, None)
-        self.participants[code].pop(user_id, None)
         if not self.active_connections[code]:
             del self.active_connections[code]
-            del self.participants[code]
-
-    def get_participants(self, code: str) -> list[dict]:
-        """Get list of participants for a room."""
-        return [
-            {"user_id": uid, "username": info["username"], "role": info["role"]}
-            for uid, info in self.participants.get(code, {}).items()
-        ]
-
-    def get_role(self, code: str, user_id: str) -> str | None:
-        """Get participant role."""
-        return self.participants.get(code, {}).get(user_id, {}).get("role")
-
-    def is_host(self, code: str, user_id: str) -> bool:
-        return self.get_role(code, user_id) == "host"
-
-    async def broadcast(self, code: str, event: str, data: Any):
-        if code not in self.active_connections:
-            return
-        payload = {"event": event, "data": {**(data or {}), "serverTime": int(time.time() * 1000)}}
-        for ws in list(self.active_connections.get(code, {}).values()):
-            try:
-                await ws.send_text(json.dumps(payload))
-            except Exception:
-                pass
 
     async def close_for_user(
         self, code: str, user_id: str, close_code: int = 4403, reason: str = ""
@@ -188,15 +159,6 @@ async def broadcast_event(code: str, event: str, data: dict[str, Any] | None = N
             await ws.send_text(json.dumps(payload))
         except Exception:
             pass
-
-
-def notify_room_event(code: str, event: str, data: dict[str, Any] | None = None):
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        asyncio.run(broadcast_event(code, event, data))
-    else:
-        loop.create_task(broadcast_event(code, event, data))
 
 
 async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Session):
@@ -588,7 +550,7 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
         username = user.username
         user_id = user.clerk_user_id
         role = "host" if is_host else "guest"
-        manager.connect(websocket, code, user_id, username, role)
+        manager.connect(websocket, code, user_id)
         await broadcast_event(code, "participant_joined", {"username": username, "role": role, "userId": user_id})
         await websocket.send_text(json.dumps({"event": "ROOM_STATE", "data": room_state_payload(room, db)}))
         # Between messages the session must hold no connection and no cached rows:

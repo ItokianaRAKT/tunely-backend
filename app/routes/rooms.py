@@ -1,9 +1,8 @@
 import secrets
 import string
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, func
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -30,7 +29,7 @@ from app.services.queue import (
     get_all_room_tracks,
     is_duplicate_in_queue,
 )
-from app.routes.ws import manager, room_state_payload, serialize_track
+from app.routes.ws import broadcast_event, room_state_payload, serialize_track
 
 router = APIRouter(
     prefix="/rooms",
@@ -182,7 +181,7 @@ async def delete_room(
 
     db.delete(room)
     db.commit()
-    await manager.broadcast(code, "room_closed", {"code": code})
+    await broadcast_event(code, "room_closed", {"code": code})
     return {"message": "Room deleted", "code": code}
 
 
@@ -212,7 +211,7 @@ async def join_room(
         role=role,
         user_id=current_user.clerk_user_id,
     )
-    await manager.broadcast(code, "participant_joined", {
+    await broadcast_event(code, "participant_joined", {
         "username": participant.username,
         "role": participant.role,
         "userId": participant.user_id,
@@ -244,7 +243,7 @@ async def leave_room(
         db.commit()
 
     username = current_user.username
-    await manager.broadcast(code, "participant_left", {"username": username})
+    await broadcast_event(code, "participant_left", {"username": username})
     return {"message": "Left room", "code": code}
 
 
@@ -296,12 +295,12 @@ async def transfer_host(
         user_id=target_user.clerk_user_id,
     )
 
-    await manager.broadcast(code, "host_transferred", {
+    await broadcast_event(code, "host_transferred", {
         "username": target_user.username,
         "role": "host",
         "userId": target_user.clerk_user_id,
     })
-    await manager.broadcast(code, "ROOM_STATE", room_state_payload(room, db))
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
     return target_participant
 
 
@@ -345,8 +344,8 @@ async def propose_track(
     db.commit()
     db.refresh(proposal)
 
-    await manager.broadcast(code, "track_added", serialize_track(proposal, db))
-    await manager.broadcast(code, "queue_updated", queue_payload(db, room.code))
+    await broadcast_event(code, "track_added", serialize_track(proposal, db))
+    await broadcast_event(code, "queue_updated", queue_payload(db, room.code))
     return proposal
 
 
@@ -379,8 +378,8 @@ async def remove_track(
 
     db.delete(proposal)
     db.commit()
-    await manager.broadcast(code, "track_removed", {"trackId": track_id})
-    await manager.broadcast(code, "queue_updated", queue_payload(db, code))
+    await broadcast_event(code, "track_removed", {"trackId": track_id})
+    await broadcast_event(code, "queue_updated", queue_payload(db, code))
     return {"message": "Track removed", "track_id": track_id}
 
 
@@ -426,13 +425,13 @@ async def set_vote(
         proposal.vote_count += value
     db.commit()
 
-    await manager.broadcast(code, "vote_changed", {
+    await broadcast_event(code, "vote_changed", {
         "trackId": track_id,
         "voteCount": proposal.vote_count,
         "value": value,
         "userId": user_id,
     })
-    await manager.broadcast(code, "queue_updated", queue_payload(db, code))
+    await broadcast_event(code, "queue_updated", queue_payload(db, code))
     return proposal.vote_count
 
 
@@ -460,13 +459,13 @@ async def clear_vote(
     db.delete(vote)
     db.commit()
 
-    await manager.broadcast(code, "vote_changed", {
+    await broadcast_event(code, "vote_changed", {
         "trackId": track_id,
         "voteCount": proposal.vote_count if proposal else 0,
         "value": value,
         "userId": user_id,
     })
-    await manager.broadcast(code, "queue_updated", queue_payload(db, code))
+    await broadcast_event(code, "queue_updated", queue_payload(db, code))
     return proposal.vote_count if proposal else 0
 
 
@@ -555,15 +554,15 @@ async def skip_to_next_track(
     next_track = skip_to_next(db, room)
 
     if next_track:
-        await manager.broadcast(code, "SYNC_PLAY", {
+        await broadcast_event(code, "SYNC_PLAY", {
             "videoId": next_track.video_id or "",
             "startAt": room.start_at,
             "pausedAtPosition": 0.0,
         })
     else:
-        await manager.broadcast(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
-    await manager.broadcast(code, "ROOM_STATE", room_state_payload(room, db))
-    await manager.broadcast(code, "queue_updated", queue_payload(db, code))
+        await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+    await broadcast_event(code, "queue_updated", queue_payload(db, code))
 
     if next_track:
         return {
