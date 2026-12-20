@@ -97,3 +97,49 @@ def test_failing_command_reports_error_and_keeps_socket_open(client, auth_header
         track = {"title": "One More Time", "artist": "Daft Punk", "videoId": "FGBhQbmPwH8"}
         socket.send_text(json.dumps({"event": "ADD_TRACK", "data": track}))
         assert len(receive(socket, "queue_updated")["queue"]) == 1
+
+
+
+def add_tracks(socket, *video_ids):
+    """Queue tracks and return their ids by video id."""
+    for video_id in video_ids:
+        socket.send_text(json.dumps({
+            "event": "ADD_TRACK",
+            "data": {"title": f"Song {video_id}", "artist": "Artist", "videoId": video_id},
+        }))
+        state = receive(socket, "ROOM_STATE")
+    return {t["videoId"]: t["id"] for t in state["queue"]}
+
+
+def send_and_get_state(socket, event, data=None):
+    socket.send_text(json.dumps({"event": event, "data": data or {}}))
+    return receive(socket, "ROOM_STATE")
+
+
+def video_ids(state):
+    return [t["videoId"] for t in state["queue"]]
+
+
+def test_queue_follows_votes_and_skips_pick_the_top_track(client, auth_headers):
+    room = create_room(client, auth_headers)
+    with client.websocket_connect(f"/rooms/{room['code']}/ws", subprotocols=[token_of(auth_headers)]) as socket:
+        receive(socket, "ROOM_STATE")
+        ids = add_tracks(socket, "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc")
+
+        send_and_get_state(socket, "LIKE", {"trackId": ids["ccccccccccc"]})
+        state = send_and_get_state(socket, "DISLIKE", {"trackId": ids["aaaaaaaaaaa"]})
+        assert video_ids(state) == ["ccccccccccc", "bbbbbbbbbbb", "aaaaaaaaaaa"]
+
+        state = send_and_get_state(socket, "HOST_SKIP")
+        assert state["currentTrack"]["videoId"] == "ccccccccccc"
+        assert video_ids(state) == ["ccccccccccc", "bbbbbbbbbbb", "aaaaaaaaaaa"]
+
+        # A vote on a waiting track reorders it without moving the playing one.
+        # Switching a's dislike to a like takes it from -1 to +1, ahead of b.
+        state = send_and_get_state(socket, "LIKE", {"trackId": ids["aaaaaaaaaaa"]})
+        assert video_ids(state) == ["ccccccccccc", "aaaaaaaaaaa", "bbbbbbbbbbb"]
+
+        state = send_and_get_state(socket, "HOST_SKIP")
+        # The played track leaves the queue; the best waiting one plays next.
+        assert state["currentTrack"]["videoId"] == "aaaaaaaaaaa"
+        assert video_ids(state) == ["aaaaaaaaaaa", "bbbbbbbbbbb"]

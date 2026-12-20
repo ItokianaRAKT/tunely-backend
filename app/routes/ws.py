@@ -18,7 +18,7 @@ from app.models.track import Track
 from app.models.user import User
 from app.models.vote import Vote
 from app.services.innertube import resolve_track_metadata
-from app.services.queue import get_all_room_tracks
+from app.services.queue import get_queue, get_room_queue
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -125,14 +125,7 @@ def get_current_track_payload(room: Room, db: Session) -> dict[str, Any] | None:
 
 
 def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
-    queue = [
-        serialize_track(track, db)
-        for track in db.scalars(
-            select(Track)
-            .where(Track.room_code == room.code)
-            .order_by(Track.created_at.asc())
-        ).all()
-    ]
+    queue = [serialize_track(track, db) for track in get_room_queue(db, room.code)]
     participants = [
         {"id": 0, "userId": member.user_id, "username": member.user.username, "role": member.role}
         for member in db.scalars(
@@ -321,7 +314,7 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
     db.commit()
     db.refresh(track)
     await broadcast_event(code, "track_added", serialize_track(track, db))
-    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_all_room_tracks(db, room.code)]})
+    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
     return None
 
@@ -354,26 +347,12 @@ async def handle_host_skip(code: str, user_id: str, db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None or room.host_id != user_id:
         return
-    tracks = db.scalars(
-        select(Track).where(Track.room_code == code).order_by(Track.created_at.asc())
-    ).all()
-    playing_index = next((i for i, t in enumerate(tracks) if t.status == "playing"), None)
-    next_track = None
-    if playing_index is not None:
-        for t in tracks[playing_index + 1:]:
-            if t.status == "queued":
-                next_track = t
-                break
-    if next_track is None:
-        # No current playing track: start first queued by vote score.
-        next_track = db.scalar(
-            select(Track)
-            .where(Track.room_code == code, Track.status == "queued")
-            .order_by(Track.vote_count.desc(), Track.created_at.asc())
-        )
-    for queued in tracks:
-        if queued.status == "playing":
-            queued.status = "played"
+    waiting = get_queue(db, code)
+    next_track = waiting[0] if waiting else None
+    for playing in db.scalars(
+        select(Track).where(Track.room_code == code, Track.status == "playing")
+    ).all():
+        playing.status = "played"
     _vote_skip_state.pop(code, None)
     if next_track is None:
         room.is_playing = False
@@ -430,7 +409,7 @@ async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: 
         "value": value,
         "userId": user_id,
     })
-    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_all_room_tracks(db, room.code)]})
+    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -454,11 +433,8 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
     current = db.scalar(
         select(Track).where(Track.room_code == code, Track.status == "playing")
     )
-    next_track = db.scalar(
-        select(Track)
-        .where(Track.room_code == code, Track.status == "queued")
-        .order_by(Track.vote_count.desc(), Track.created_at.asc())
-    )
+    waiting = get_queue(db, code)
+    next_track = waiting[0] if waiting else None
 
     _vote_skip_state[code].add(user_id)
     count = len(_vote_skip_state[code])
