@@ -282,7 +282,7 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
     if room is None or not _is_room_member(db, room, user_id):
         return
     title = str(data.get("title") or "").strip()
-    artist = str(data.get("artist") or "Unknown artist").strip()
+    artist = str(data.get("artist") or "Unknown artist").strip() or "Unknown artist"
     video_id = data.get("videoId") or data.get("youtubeId")
     if not title:
         return
@@ -293,12 +293,13 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
         video_id = resolved["video_id"]
         title = resolved["title"]
         artist = resolved["artist"]
-    # Check for duplicate
+    video_id = str(video_id)
+    # Check for duplicate in active queue/playing
     existing = db.scalar(
         select(Track)
         .where(Track.room_code == room.code)
         .where(Track.youtube_id == video_id)
-        .where(Track.status == "queued")
+        .where(Track.status.in_(("queued", "playing")))
     )
     if existing:
         return
@@ -308,14 +309,15 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
         artist=artist,
         artwork_url=data.get("artworkUrl") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
         duration_seconds=max(0, int(as_float(data.get("durationSeconds"), 0.0))),
-        video_id=str(video_id),
-        youtube_id=str(video_id),
+        video_id=video_id,
+        youtube_id=video_id,
         proposed_by_user_id=user_id,
         status="queued",
         vote_count=0,
     )
     db.add(track)
     db.commit()
+    db.refresh(track)
     await broadcast_event(code, "track_added", serialize_track(track, db))
     await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in db.scalars(select(Track).where(Track.room_code == room.code)).all()]})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
