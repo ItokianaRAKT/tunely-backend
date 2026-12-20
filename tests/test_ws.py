@@ -218,3 +218,26 @@ def test_kick_closes_every_device_of_the_participant(client, auth_headers, secon
                 while True:
                     tab.receive_text()
             assert closed.value.code == 4403
+
+
+def test_participants_and_skip_votes_only_count_connected_people(client, auth_headers, second_user_headers):
+    room = create_room(client, auth_headers)
+    code = room["code"]
+    client.post(f"/rooms/{code}/join", headers=second_user_headers)
+    path = f"/rooms/{code}/ws"
+    with client.websocket_connect(path, subprotocols=[token_of(auth_headers)]) as host:
+        receive(host, "ROOM_STATE")
+        add_tracks(host, "aaaaaaaaaaa", "bbbbbbbbbbb")
+        with client.websocket_connect(path, subprotocols=[token_of(second_user_headers)]) as guest:
+            state = receive(guest, "ROOM_STATE")
+            assert sorted(p["username"] for p in state["participants"]) == ["seconduser", "testuser"]
+        receive(host, "participant_left")
+
+        state = send_and_get_state(host, "HOST_PAUSE", {"pausedAtPosition": 0})
+        assert [p["username"] for p in state["participants"]] == ["testuser"]
+
+        # Alone in the room, one vote is a majority even though two people joined.
+        host.send_text(json.dumps({"event": "VOTE_SKIP", "data": {}}))
+        votes = receive(host, "SKIP_VOTES_UPDATE")
+        assert (votes["count"], votes["required"]) == (0, 1)
+        assert receive(host, "ROOM_STATE")["currentTrack"]["videoId"] == "aaaaaaaaaaa"

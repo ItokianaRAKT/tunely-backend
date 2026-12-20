@@ -106,24 +106,19 @@ def get_current_track_payload(room: Room, db: Session) -> dict[str, Any] | None:
 
 def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
     queue = [serialize_track(track, db) for track in get_room_queue(db, room.code)]
+    # Only people with an open socket: every one of them passed the membership check.
+    online = db.scalars(
+        select(User).where(User.clerk_user_id.in_(manager.active_connections.get(room.code, {})))
+    ).all()
     participants = [
-        {"id": 0, "userId": member.user_id, "username": member.user.username, "role": member.role}
-        for member in db.scalars(
-            select(RoomMember)
-            .join(User, User.clerk_user_id == RoomMember.user_id)
-            .where(RoomMember.room_id == room.id)
-        ).all()
+        {
+            "id": 0,
+            "userId": user.clerk_user_id,
+            "username": user.username,
+            "role": "host" if user.clerk_user_id == room.host_id else "guest",
+        }
+        for user in sorted(online, key=lambda u: (u.clerk_user_id != room.host_id, u.username))
     ]
-    # Rooms predating room_members still need their host listed.
-    if room.host_id and not any(p["userId"] == room.host_id for p in participants):
-        host_user = db.scalar(select(User).where(User.clerk_user_id == room.host_id))
-        if host_user:
-            participants.insert(0, {
-                "id": 0,
-                "userId": room.host_id,
-                "username": host_user.username,
-                "role": "host",
-            })
 
     return {
         "serverTime": now_ms(),
@@ -391,14 +386,12 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None or not _is_room_member(db, room, user_id):
         return
-    members = db.scalars(
-        select(RoomMember.user_id).where(RoomMember.room_id == room.id)
-    ).all()
-    if not members and room.host_id:
-        members = [room.host_id]
-    if user_id not in members:
+    # The majority is taken among people still connected; votes of those who left drop.
+    online = set(manager.active_connections.get(code, {}))
+    if user_id not in online:
         return
-    required = max(1, math.ceil(len(members) * 0.5))
+    required = max(1, math.ceil(len(online) * 0.5))
+    _vote_skip_state[code] &= online
     current = db.scalar(
         select(Track).where(Track.room_code == code, Track.status == "playing")
     )
