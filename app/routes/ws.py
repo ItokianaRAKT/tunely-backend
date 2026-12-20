@@ -132,7 +132,7 @@ def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
         ).all()
     ]
     participants = [
-        {"user_id": member.user_id, "username": member.user.username, "role": member.role}
+        {"id": 0, "userId": member.user_id, "username": member.user.username, "role": member.role}
         for member in db.scalars(
             select(RoomMember)
             .join(User, User.clerk_user_id == RoomMember.user_id)
@@ -140,11 +140,12 @@ def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
         ).all()
     ]
     # Rooms predating room_members still need their host listed.
-    if room.host_id and not any(p["user_id"] == room.host_id for p in participants):
+    if room.host_id and not any(p["userId"] == room.host_id for p in participants):
         host_user = db.scalar(select(User).where(User.clerk_user_id == room.host_id))
         if host_user:
             participants.insert(0, {
-                "user_id": room.host_id,
+                "id": 0,
+                "userId": room.host_id,
                 "username": host_user.username,
                 "role": "host",
             })
