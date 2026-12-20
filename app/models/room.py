@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -24,7 +24,7 @@ class Room(Base):
     )
     mode: Mapped[str] = mapped_column(String(10), default="PARTY", nullable=False)
     is_playing: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    start_at: Mapped[int | None] = mapped_column(nullable=True)
+    start_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # epoch ms
     paused_at_position: Mapped[float] = mapped_column(default=0.0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
