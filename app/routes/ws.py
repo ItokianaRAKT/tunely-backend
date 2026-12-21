@@ -45,6 +45,18 @@ class ConnectionManager:
             except Exception:
                 pass
 
+    async def close_for_user(
+        self, code: str, user_id: str, close_code: int = 4403, reason: str = ""
+    ) -> None:
+        """Close a single participant's socket (4403 = kicked by the host)."""
+        ws = self.active_connections.get(code, {}).get(user_id)
+        if ws is None:
+            return
+        try:
+            await ws.close(code=close_code, reason=reason)
+        except Exception:
+            pass
+
 
 manager = ConnectionManager()
 
@@ -69,9 +81,11 @@ def serialize_track(track: Track, db: Session) -> dict[str, Any]:
 
 
 def get_current_track_payload(room: Room, db: Session):
-    if not room.current_track_id:
-        return None
-    track = db.scalar(select(Track).where(Track.id == str(room.current_track_id)))
+    # The live queue marks its current song through tracks.status; the
+    # room.current_track_id column belongs to the legacy REST flow.
+    track = db.scalar(
+        select(Track).where(Track.room_code == room.code, Track.status == "playing")
+    )
     if track is None:
         return None
     return serialize_track(track, db)
@@ -87,6 +101,14 @@ def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
         ).all()
     ]
     participants = db.scalars(select(Participant).where(Participant.room_id == room.id)).all()
+    # Resolve each participant's account id so clients can recognise
+    # themselves (and the host) in the list.
+    user_ids = {
+        row.username: row.clerk_user_id
+        for row in db.scalars(
+            select(User).where(User.username.in_([p.username for p in participants]))
+        ).all()
+    }
     return {
         "serverTime": now_ms(),
         "code": room.code,
@@ -100,7 +122,13 @@ def room_state_payload(room: Room, db: Session) -> dict[str, Any]:
         "currentTrack": get_current_track_payload(room, db),
         "queue": queue,
         "participants": [
-            {"id": p.id, "username": p.username, "role": p.role} for p in participants
+            {
+                "id": p.id,
+                "username": p.username,
+                "role": p.role,
+                "userId": user_ids.get(p.username),
+            }
+            for p in participants
         ],
     }
 
@@ -135,12 +163,32 @@ async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Se
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None or room.host_id != user_id:
         return
+    # Remember which queued song is now playing so the queue can mark it
+    # and protect it from removal.
+    track = None
+    track_id = data.get("trackId")
+    if track_id:
+        track = db.scalar(
+            select(Track).where(Track.id == str(track_id), Track.room_code == code)
+        )
+    if track is None and data.get("videoId"):
+        track = db.scalar(
+            select(Track)
+            .where(Track.room_code == code, Track.video_id == str(data.get("videoId")))
+        )
+    if track is not None:
+        for other in db.scalars(
+            select(Track).where(Track.room_code == code, Track.status == "playing")
+        ).all():
+            if other.id != track.id:
+                other.status = "queued"
+        track.status = "playing"
     room.is_playing = True
     room.start_at = now_ms()
     room.paused_at_position = float(data.get("pausedAtPosition", room.paused_at_position) or 0)
     db.commit()
     await broadcast_event(code, "SYNC_PLAY", {
-        "videoId": data.get("videoId") or (room.current_track_id and str(room.current_track_id)),
+        "videoId": data.get("videoId") or (track.video_id if track else None) or "",
         "startAt": room.start_at,
         "pausedAtPosition": room.paused_at_position,
     })
@@ -155,6 +203,34 @@ async def handle_host_pause(code: str, user_id: str, data: dict[str, Any], db: S
     room.paused_at_position = float(data.get("pausedAtPosition", room.paused_at_position) or 0)
     db.commit()
     await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": room.paused_at_position})
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
+async def handle_host_seek(code: str, user_id: str, data: dict[str, Any], db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    try:
+        position = float(data.get("position", 0) or 0)
+    except (TypeError, ValueError):
+        return
+    if position < 0:
+        return
+    if room.is_playing and room.start_at:
+        # Rewind the start timestamp so every client recomputes the
+        # playback position from (now - start_at).
+        room.start_at = now_ms() - int(position * 1000)
+        db.commit()
+        current = get_current_track_payload(room, db)
+        await broadcast_event(code, "SYNC_PLAY", {
+            "videoId": (current or {}).get("videoId") or "",
+            "startAt": room.start_at,
+            "pausedAtPosition": 0.0,
+        })
+    else:
+        room.paused_at_position = position
+        db.commit()
+        await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": position})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -188,6 +264,68 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
     db.add(track)
     db.commit()
     await broadcast_event(code, "QUEUE_SYNC", {"queue": [serialize_track(t, db) for t in db.scalars(select(Track).where(Track.room_code == room.code)).all()]})
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
+async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    track_id = str(data.get("trackId") or "")
+    if not track_id:
+        return
+    track = db.scalar(select(Track).where(Track.id == track_id, Track.room_code == code))
+    if track is None:
+        return
+    # The song currently playing is off limits, whatever its votes.
+    if track.status == "playing":
+        return
+    db.delete(track)
+    db.commit()
+    queue = [
+        serialize_track(t, db)
+        for t in db.scalars(
+            select(Track).where(Track.room_code == code).order_by(Track.created_at.asc())
+        ).all()
+    ]
+    await broadcast_event(code, "QUEUE_SYNC", {"queue": queue})
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
+async def handle_host_skip(code: str, user_id: str, db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    queue = db.scalars(
+        select(Track).where(Track.room_code == code).order_by(Track.created_at.asc())
+    ).all()
+    playing_index = next((i for i, t in enumerate(queue) if t.status == "playing"), None)
+    next_track = None
+    if playing_index is not None and playing_index + 1 < len(queue):
+        next_track = queue[playing_index + 1]
+    elif playing_index is None and queue:
+        # Nothing playing yet: start from the head of the queue.
+        next_track = queue[0]
+    for queued in queue:
+        if queued.status == "playing":
+            queued.status = "queued"
+    if next_track is None:
+        # End of the queue: stop the room on an empty current track.
+        room.is_playing = False
+        room.paused_at_position = 0.0
+        db.commit()
+        await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
+    else:
+        next_track.status = "playing"
+        room.is_playing = True
+        room.start_at = now_ms()
+        room.paused_at_position = 0.0
+        db.commit()
+        await broadcast_event(code, "SYNC_PLAY", {
+            "videoId": next_track.video_id or "",
+            "startAt": room.start_at,
+            "pausedAtPosition": 0.0,
+        })
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -229,22 +367,28 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
     handle_vote_skip.cache = skip_votes
     room_key = str(room.id)
     skip_votes.setdefault(room_key, set())
-    if queue:
-        next_id = queue[0].id
+    playing_index = next((i for i, t in enumerate(queue) if t.status == "playing"), None)
+    if playing_index is not None and playing_index + 1 < len(queue):
+        next_track = queue[playing_index + 1]
+    elif playing_index is None and queue:
+        next_track = queue[0]
     else:
-        next_id = ""
-    if next_id:
+        next_track = None
+    if next_track is not None:
         skip_votes[room_key].add(user_id)
         if len(skip_votes[room_key]) >= required:
             skip_votes[room_key].clear()
-            if room.current_track_id is None:
-                room.current_track_id = next_id
-            elif str(room.current_track_id) != next_id:
-                room.current_track_id = next_id
+            for queued in queue:
+                if queued.status == "playing":
+                    queued.status = "queued"
+            next_track.status = "playing"
             room.is_playing = True
             room.start_at = now_ms()
             db.commit()
-            await broadcast_event(code, "SYNC_PLAY", {"videoId": next_id, "startAt": room.start_at})
+            await broadcast_event(code, "SYNC_PLAY", {
+                "videoId": next_track.video_id or "",
+                "startAt": room.start_at,
+            })
     await broadcast_event(code, "SKIP_VOTES_UPDATE", {"count": len(skip_votes.get(room_key, set())), "required": required})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
@@ -259,6 +403,30 @@ async def handle_update_room_settings(code: str, user_id: str, data: dict[str, A
         room.player_user_id = data["playerUserId"]
     db.commit()
     await broadcast_event(code, "ROOM_SETTINGS_UPDATED", {"mode": room.mode, "playerUserId": room.player_user_id})
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
+async def handle_kick_participant(code: str, user_id: str, data: dict[str, Any], db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    username = str(data.get("username") or "")
+    if not username:
+        return
+    participant = db.scalar(
+        select(Participant)
+        .where(Participant.room_id == room.id)
+        .where(Participant.username == username)
+    )
+    # The host — including the caller — can never be kicked.
+    if participant is None or participant.role == "host":
+        return
+    target = db.scalar(select(User).where(User.username == username))
+    db.delete(participant)
+    db.commit()
+    await broadcast_event(code, "participant_kicked", {"username": username})
+    if target is not None:
+        await manager.close_for_user(code, target.clerk_user_id)
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -306,16 +474,24 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str = Query
                 await handle_host_play(code, user_id, payload, db)
             elif event == "HOST_PAUSE":
                 await handle_host_pause(code, user_id, payload, db)
+            elif event == "HOST_SEEK":
+                await handle_host_seek(code, user_id, payload, db)
             elif event in {"ADD_TRACK", "PROPOSE_TRACK"}:
                 await handle_add_track(code, user_id, payload, db)
+            elif event == "REMOVE_TRACK":
+                await handle_remove_track(code, user_id, payload, db)
             elif event in {"TOGGLE_VOTE", "LIKE"}:
                 await handle_toggle_vote(code, user_id, {**payload, "value": 1}, db)
             elif event in {"UNLIKE", "DISLIKE"}:
                 await handle_toggle_vote(code, user_id, {**payload, "value": -1}, db)
             elif event == "VOTE_SKIP":
                 await handle_vote_skip(code, user_id, db)
+            elif event == "HOST_SKIP":
+                await handle_host_skip(code, user_id, db)
             elif event == "UPDATE_ROOM_SETTINGS":
                 await handle_update_room_settings(code, user_id, payload, db)
+            elif event == "KICK_PARTICIPANT":
+                await handle_kick_participant(code, user_id, payload, db)
             elif event == "SKIP":
                 await handle_vote_skip(code, user_id, db)
     except WebSocketDisconnect:
