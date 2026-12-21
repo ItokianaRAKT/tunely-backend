@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
 from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,9 +12,10 @@ from app.models.room import Room
 from app.models.participant import Participant
 from app.models.track_proposal import TrackProposal
 from app.models.user import User
-from app.models.vote import Vote
 from app.services.player import skip_to_next
 from app.services.queue import get_queue
+from app.services.votes import clear_vote as clear_vote_service
+from app.services.votes import set_vote as set_vote_service
 
 
 router = APIRouter()
@@ -30,21 +31,37 @@ class ConnectionManager:
             self.active_connections[code] = {}
         self.active_connections[code][username] = websocket
 
-    def disconnect(self, code: str, username: str):
-        if code in self.active_connections:
-            self.active_connections[code].pop(username, None)
-            if not self.active_connections[code]:
-                del self.active_connections[code]
+    def disconnect(self, code: str, username: str, websocket: WebSocket | None = None):
+        """Drop the socket for ``username``.
+
+        When ``websocket`` is given, the entry is only removed if it still
+        points at that socket: a newer connection for the same user must not
+        be unregistered by the older one closing.
+        """
+        room = self.active_connections.get(code)
+        if not room:
+            return
+        if websocket is not None and room.get(username) is not websocket:
+            return
+        room.pop(username, None)
+        if not room:
+            del self.active_connections[code]
 
     async def broadcast(self, code: str, event: str, data: Any):
-        if code not in self.active_connections:
+        room = self.active_connections.get(code)
+        if not room:
             return
         message = json.dumps({"event": event, "data": data})
-        for ws in self.active_connections[code].values():
+        dead: list[str] = []
+        for username, ws in room.items():
             try:
                 await ws.send_text(message)
             except Exception:
-                pass
+                # The socket is gone: forget it instead of failing every
+                # future broadcast for this room.
+                dead.append(username)
+        for username in dead:
+            self.disconnect(code, username, websocket=room[username])
 
 
 manager = ConnectionManager()
@@ -56,7 +73,10 @@ def get_user_from_token(token: str, db: Session) -> User | None:
         user_id = int(payload.get("sub"))
     except (JWTError, ValueError, TypeError):
         return None
-    return db.scalar(select(User).where(User.id == user_id))
+    user = db.scalar(select(User).where(User.id == user_id))
+    if not user or not user.is_active:
+        return None
+    return user
 
 
 @router.websocket("/rooms/{code}/ws")
@@ -66,6 +86,7 @@ async def websocket_endpoint(
     token: str = Query(...),
 ):
     db = SessionLocal()
+    username: str | None = None
     try:
         user = get_user_from_token(token, db)
         if not user:
@@ -118,8 +139,10 @@ async def websocket_endpoint(
                 await handle_skip(code, username, db)
 
     except WebSocketDisconnect:
-        manager.disconnect(code, username)
-        await manager.broadcast(code, "participant_left", {"username": username})
+        # The socket is gone but the participant is still a member of the
+        # room: only an explicit leave (REST) announces participant_left.
+        if username is not None:
+            manager.disconnect(code, username, websocket=websocket)
     finally:
         db.close()
 
@@ -156,41 +179,16 @@ async def handle_vote(
     if not track_id:
         return
 
-    room = db.scalar(select(Room).where(Room.code == code))
-    participant = db.scalar(
-        select(Participant)
-        .where(Participant.room_id == room.id)
-        .where(Participant.username == username)
-        .where(Participant.is_active.is_(True))
-    )
+    participant = get_active_participant(db, code, username)
     if not participant:
         return
 
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.status == "queued")
-    )
-    if not proposal:
+    try:
+        proposal = set_vote_service(db, participant, track_id, value)
+    except HTTPException:
         return
 
-    vote = db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == track_id)
-        .where(Vote.user_id == participant.id)
-    )
-    if vote:
-        if vote.value == value:
-            return
-        proposal.vote_count += 2 * value
-        vote.value = value
-    else:
-        db.add(Vote(proposal_id=track_id, user_id=participant.id, value=value))
-        proposal.vote_count += value
-    db.commit()
-
-    await broadcast_vote(db, code, room.id, proposal, username, value)
+    await broadcast_vote(db, code, participant.room_id, proposal, username, value)
 
 
 async def handle_clear_vote(
@@ -204,37 +202,28 @@ async def handle_clear_vote(
     if not track_id:
         return
 
+    participant = get_active_participant(db, code, username)
+    if not participant:
+        return
+
+    try:
+        proposal = clear_vote_service(db, participant, track_id, value)
+    except HTTPException:
+        return
+
+    await broadcast_vote(db, code, participant.room_id, proposal, username, value)
+
+
+def get_active_participant(db: Session, code: str, username: str) -> Participant | None:
     room = db.scalar(select(Room).where(Room.code == code))
-    participant = db.scalar(
+    if not room:
+        return None
+    return db.scalar(
         select(Participant)
         .where(Participant.room_id == room.id)
         .where(Participant.username == username)
         .where(Participant.is_active.is_(True))
     )
-    if not participant:
-        return
-
-    vote = db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == track_id)
-        .where(Vote.user_id == participant.id)
-    )
-    if not vote or vote.value != value:
-        return
-
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-        .where(TrackProposal.room_id == room.id)
-    )
-    if not proposal:
-        return
-
-    proposal.vote_count -= value
-    db.delete(vote)
-    db.commit()
-
-    await broadcast_vote(db, code, room.id, proposal, username, value)
 
 
 async def handle_like(code: str, username: str, data: dict, db: Session):

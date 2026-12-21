@@ -127,6 +127,28 @@ def test_like_unlike_and_queue_order(client):
     assert queue[0]["id"] == t2["id"]
 
 
+def test_remove_current_playing_track_returns_400(client):
+    register_user(client, "cp1@example.com", "cp1")
+    headers = auth_headers(client, "cp1@example.com")
+    room = create_room(client, headers)
+
+    track = client.post(
+        f"/rooms/{room['code']}/tracks",
+        json={"title": "Now", "artist": "A", "youtube_id": "991001"},
+        headers=headers,
+    ).json()
+
+    started = client.post(f"/rooms/{room['code']}/current/next", headers=headers)
+    assert started.status_code == 200
+
+    removed = client.delete(f"/rooms/{room['code']}/tracks/{track['id']}", headers=headers)
+    assert removed.status_code == 400
+    assert "playing" in removed.json()["detail"].lower()
+
+    current = client.get(f"/rooms/{room['code']}/current", headers=headers).json()
+    assert current["track"]["id"] == track["id"]
+
+
 def test_remove_track_restrictions(client):
     register_user(client, "r1@example.com", "r1")
     headers = auth_headers(client, "r1@example.com")

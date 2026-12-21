@@ -23,6 +23,10 @@ from app.schemas.track_proposal import TrackProposalCreate, TrackProposal as Tra
 from app.schemas.vote import VoteResponse
 from app.services.player import skip_to_next
 from app.services.queue import get_queue
+from app.services.votes import (
+    clear_vote as clear_vote_service,
+    set_vote as set_vote_service,
+)
 from app.routes.ws import manager
 
 router = APIRouter(
@@ -318,6 +322,12 @@ async def remove_track(
     if proposal.proposed_by != participant.id:
         raise HTTPException(status_code=403, detail="Only the proposer can remove this track")
 
+    room = get_room_by_code(code, db)
+    if room.current_track_id == proposal.id or proposal.status == "playing":
+        raise HTTPException(
+            status_code=400, detail="Cannot remove a track that is currently playing"
+        )
+
     has_like = db.scalar(
         select(Vote)
         .where(Vote.proposal_id == proposal.id)
@@ -334,26 +344,6 @@ async def remove_track(
     return {"message": "Track removed", "track_id": track_id}
 
 
-def get_queued_proposal(db: Session, participant: Participant, track_id: int) -> TrackProposal:
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-        .where(TrackProposal.room_id == participant.room_id)
-        .where(TrackProposal.status == "queued")
-    )
-    if not proposal:
-        raise HTTPException(status_code=404, detail="Track not found in queue")
-    return proposal
-
-
-def get_participant_vote(db: Session, participant: Participant, track_id: int) -> Vote | None:
-    return db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == track_id)
-        .where(Vote.user_id == participant.id)
-    )
-
-
 async def set_vote(
     db: Session,
     code: str,
@@ -362,25 +352,7 @@ async def set_vote(
     track_id: int,
     value: int,
 ) -> int:
-    proposal = get_queued_proposal(db, participant, track_id)
-
-    vote = get_participant_vote(db, participant, track_id)
-    if vote:
-        if vote.value == value:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Already liked this track"
-                    if value == 1
-                    else "Already disliked this track"
-                ),
-            )
-        proposal.vote_count += 2 * value
-        vote.value = value
-    else:
-        db.add(Vote(proposal_id=track_id, user_id=participant.id, value=value))
-        proposal.vote_count += value
-    db.commit()
+    proposal = set_vote_service(db, participant, track_id, value)
 
     await manager.broadcast(code, "vote_changed", {
         "track_id": track_id,
@@ -400,17 +372,7 @@ async def clear_vote(
     track_id: int,
     value: int,
 ) -> int:
-    vote = get_participant_vote(db, participant, track_id)
-    if not vote or vote.value != value:
-        raise HTTPException(
-            status_code=404,
-            detail="Like not found" if value == 1 else "Dislike not found",
-        )
-
-    proposal = db.scalar(select(TrackProposal).where(TrackProposal.id == track_id))
-    proposal.vote_count -= value
-    db.delete(vote)
-    db.commit()
+    proposal = clear_vote_service(db, participant, track_id, value)
 
     await manager.broadcast(code, "vote_changed", {
         "track_id": track_id,
