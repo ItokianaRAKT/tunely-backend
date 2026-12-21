@@ -1,6 +1,6 @@
 # Tunely API
 
-Real-time collaborative playlist API. Create rooms, share YouTube links, propose songs and vote — the most voted tracks play first.
+Real-time collaborative playlist API. Create rooms, propose songs by title and artist, vote — the most voted tracks play first.
 
 ## Tech Stack
 
@@ -62,7 +62,20 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 ## Database
 
-Two equivalent ways to initialize the schema. Use only one of them.
+Create or update the schema with a single command:
+
+```bash
+alembic upgrade head
+```
+
+Migrations live in `alembic/versions/` and always target the database configured in `.env`. The first revision (`0001`) creates the full schema; future schema changes ship as new revisions. A database created before Alembic was introduced only needs a one-time baseline stamp:
+
+```bash
+alembic stamp 0001
+alembic upgrade head
+```
+
+Alternatives (they bypass the migration history — use at most one of them):
 
 ```bash
 # Option A — reset script (drops, re-creates and seeds the database)
@@ -144,6 +157,8 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 | `DELETE` | `/rooms/{code}/tracks/{track_id}/dislike` | Remove a downvote | `200` / `403` / `404` |
 | `GET` | `/rooms/{code}/current` | Currently playing track | `200` / `403` / `404` |
 | `POST` | `/rooms/{code}/current/next` | Skip to next track (host only) | `200` / `403` / `404` |
+| `POST` | `/rooms/{code}/current/pause` | Pause playback (host only); freezes the playback clock | `200` / `403` / `409` |
+| `POST` | `/rooms/{code}/current/resume` | Resume playback (host only); shifts the clock forward by the paused duration | `200` / `403` / `409` |
 
 ### WebSocket
 
@@ -151,9 +166,9 @@ All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` 
 |----------|-------------|
 | `WS /rooms/{code}/ws?token=<jwt>` | Room event stream. Requires a room participant token |
 
-Incoming events: `propose_track`, `like`, `unlike`, `dislike`, `undislike`, `skip`.
+Incoming events: `propose_track`, `like`, `unlike`, `dislike`, `undislike`, `skip`, `pause`, `resume` (`pause`/`resume` are host only and silently ignored otherwise).
 
-Outgoing events: `participant_joined`, `participant_left`, `host_transferred`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`.
+Outgoing events: `participant_joined`, `participant_left`, `host_transferred`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`, `next_track_locked`, `playback_paused`, `playback_resumed`.
 
 The same outgoing events are emitted when the equivalent actions are performed over REST.
 
@@ -163,6 +178,7 @@ The same outgoing events are emitted when the equivalent actions are performed o
 - A participant who left disappears from the participant list and cannot vote, propose or skip until they join again.
 - Rejoining reuses the same participant: past votes stay counted and cannot be cast a second time on the same track.
 - Only the host can delete a room, and the host must transfer the role before leaving.
+- Only the host can pause or resume playback. Pausing freezes the playback clock, so the T-20s lock of the current track only starts counting again after the resume.
 
 ## Request Examples
 
@@ -183,7 +199,7 @@ curl -X POST $BASE/rooms/$CODE/join -H "Authorization: Bearer $TOKEN"
 # Propose and like a track
 curl -X POST $BASE/rooms/$CODE/tracks -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"title": "Daylight", "artist": "David Kushner", "youtube_id": "MoN9ql6Yymw"}'
+  -d '{"title": "Daylight", "artist": "David Kushner"}'
 TRACK_ID=1
 curl -X POST $BASE/rooms/$CODE/tracks/$TRACK_ID/like -H "Authorization: Bearer $TOKEN"
 
@@ -215,11 +231,15 @@ tunely-api/
 │   └── services/
 │       ├── queue.py         # Queue sorting + duplicate checks
 │       └── player.py        # Skip-to-next logic
+├── alembic/
+│   ├── env.py               # Migration env (targets the app database)
+│   └── versions/            # Versioned migrations (0001 = full baseline)
 ├── scripts/
 │   ├── init_db.sh           # Reset script (drop + create + schema + seed)
 │   ├── schema.sql           # SQL schema (all 8 tables)
 │   └── seed.sql             # Sample user, playlists and tracks
 ├── tests/                   # pytest suite (SQLite)
+├── alembic.ini              # Alembic config (URL comes from env.py)
 ├── requirements.txt
 ├── requirements-dev.txt
 └── README.md

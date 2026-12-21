@@ -15,7 +15,7 @@ def setup_room(client):
 def propose(client, code, headers, youtube_id="KEEPME"):
     response = client.post(
         f"/rooms/{code}/tracks",
-        json={"title": "Kept", "artist": "A", "youtube_id": youtube_id},
+        json={"title": f"Kept {youtube_id}", "artist": "A", "youtube_id": youtube_id},
         headers=headers,
     )
     assert response.status_code == 201, response.text

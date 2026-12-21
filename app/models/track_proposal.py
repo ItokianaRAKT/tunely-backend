@@ -24,10 +24,12 @@ class TrackProposal(Base):
     title: Mapped[str] = mapped_column(String(200))
     artist: Mapped[str] = mapped_column(String(200))
     youtube_id: Mapped[str] = mapped_column(String(20))
+    artwork_url: Mapped[str | None] = mapped_column(String(500))  # HD cover (iTunes)
     status: Mapped[str] = mapped_column(
         String(10), default="queued"
     )  # queued/playing/played/skipped
     vote_count: Mapped[int] = mapped_column(Integer, default=0)
+    duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

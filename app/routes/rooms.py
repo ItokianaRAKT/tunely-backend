@@ -22,7 +22,13 @@ from app.schemas.room import (
 from app.schemas.track_proposal import TrackProposalCreate, TrackProposal as TrackProposalSchema
 from app.schemas.vote import VoteResponse
 from app.services.player import skip_to_next
-from app.services.queue import get_queue
+from app.services.playback import (
+    as_utc,
+    load_duration,
+    pause_playback,
+    resume_playback,
+)
+from app.services.queue import get_queue, is_duplicate_proposal
 from app.services.votes import (
     clear_vote as clear_vote_service,
     set_vote as set_vote_service,
@@ -112,6 +118,7 @@ def get_room(
         name=room.name,
         code=room.code,
         is_active=room.is_active,
+        is_paused=room.is_paused,
         created_by=room.created_by,
         participants=participants,
     )
@@ -270,21 +277,16 @@ async def propose_track(
 
     room = get_room_by_code(code, db)
 
-    duplicate = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.youtube_id == track.youtube_id)
-        .where(TrackProposal.status == "queued")
-    )
-    if duplicate:
+    if is_duplicate_proposal(db, room.id, track.title, track.artist):
         raise HTTPException(status_code=409, detail="Track already in queue")
 
     proposal = TrackProposal(
         room_id=room.id,
         proposed_by=participant.id,
-        title=track.title,
-        artist=track.artist,
+        title=track.title.strip(),
+        artist=track.artist.strip(),
         youtube_id=track.youtube_id,
+        duration_seconds=track.duration_seconds,
         status="queued",
         vote_count=0,
     )
@@ -442,13 +444,21 @@ def get_current_track(
 
     room = get_room_by_code(code, db)
     if not room or not room.current_track_id:
-        return {"track": None}
+        return {
+            "track": None,
+            "is_paused": room.is_paused if room else False,
+            "started_at": None,
+        }
 
     track = db.scalar(
         select(TrackProposal).where(TrackProposal.id == room.current_track_id)
     )
     if not track:
-        return {"track": None}
+        return {
+            "track": None,
+            "is_paused": room.is_paused,
+            "started_at": None,
+        }
 
     return {
         "track": {
@@ -457,7 +467,12 @@ def get_current_track(
             "artist": track.artist,
             "youtube_id": track.youtube_id,
             "vote_count": track.vote_count,
-        }
+            "duration_seconds": track.duration_seconds,
+        },
+        "is_paused": room.is_paused,
+        "started_at": as_utc(room.playback_started_at).isoformat()
+        if room.playback_started_at
+        else None,
     }
 
 
@@ -476,11 +491,19 @@ async def skip_to_next_track(
 
     next_track = skip_to_next(db, room)
 
+    duration = None
+    if next_track:
+        duration = await load_duration(db, next_track)
+
     await manager.broadcast(code, "current_track_changed", {
         "id": room.current_track_id,
         "title": next_track.title if next_track else None,
         "artist": next_track.artist if next_track else None,
         "youtube_id": next_track.youtube_id if next_track else None,
+        "duration_seconds": duration,
+        "started_at": room.playback_started_at.isoformat()
+        if room.playback_started_at
+        else None,
     })
 
     if next_track:
@@ -491,7 +514,71 @@ async def skip_to_next_track(
                 "title": next_track.title,
                 "artist": next_track.artist,
                 "youtube_id": next_track.youtube_id,
+                "duration_seconds": duration,
             },
         }
     else:
         return {"message": "No more tracks in queue", "track": None}
+
+
+@router.post("/{code}/current/pause")
+async def pause_current_track(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Freeze the playback clock. Host only, like the lock trigger itself."""
+    participant = get_current_participant(code, current_user, db)
+
+    if participant.role != "host":
+        raise HTTPException(status_code=403, detail="Only the host can pause playback")
+
+    room = get_room_by_code(code, db)
+
+    if room.playback_started_at is None:
+        raise HTTPException(status_code=409, detail="Nothing is playing")
+    if not pause_playback(db, room):
+        raise HTTPException(status_code=409, detail="Playback is already paused")
+
+    payload = {
+        "is_paused": True,
+        "paused_at": as_utc(room.paused_at).isoformat(),
+        "started_at": as_utc(room.playback_started_at).isoformat(),
+    }
+    await manager.broadcast(code, "playback_paused", payload)
+    return {"message": "Playback paused", **payload}
+
+
+@router.post("/{code}/current/resume")
+async def resume_current_track(
+    code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Unfreeze the clock, shifting it forward by the paused duration.
+
+    The shift keeps the remaining playback time intact, so the T-20s lock
+    still fires at the right moment after a pause.
+    """
+    participant = get_current_participant(code, current_user, db)
+
+    if participant.role != "host":
+        raise HTTPException(
+            status_code=403, detail="Only the host can resume playback"
+        )
+
+    room = get_room_by_code(code, db)
+
+    if not room.is_paused:
+        raise HTTPException(status_code=409, detail="Playback is not paused")
+    if not resume_playback(db, room):
+        raise HTTPException(status_code=409, detail="Playback is not paused")
+
+    payload = {
+        "is_paused": False,
+        "started_at": as_utc(room.playback_started_at).isoformat()
+        if room.playback_started_at
+        else None,
+    }
+    await manager.broadcast(code, "playback_resumed", payload)
+    return {"message": "Playback resumed", **payload}

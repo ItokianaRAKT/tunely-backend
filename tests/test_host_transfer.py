@@ -116,3 +116,42 @@ def test_transfer_broadcasts_host_transferred(client):
         assert event["event"] == "host_transferred"
         assert event["data"]["username"] == "hg"
         assert event["data"]["role"] == "host"
+
+
+def test_de_hosted_user_loses_ws_skip(client):
+    """The WS session must not keep acting on the role it saw at connect."""
+    code, host, guest = setup_room(client)
+    token = host["Authorization"].split()[-1]
+
+    track = client.post(
+        f"/rooms/{code}/tracks",
+        json={"title": "Song", "artist": "A", "youtube_id": "STALE01"},
+        headers=host,
+    ).json()
+    client.post(f"/rooms/{code}/current/next", headers=host)
+    # A second track stays queued: votes are only accepted on queued tracks,
+    # so this is the one the marker like can target.
+    queued = client.post(
+        f"/rooms/{code}/tracks",
+        json={"title": "Queued", "artist": "A", "youtube_id": "STALE02"},
+        headers=host,
+    ).json()
+
+    with client.websocket_connect(f"/rooms/{code}/ws?token={token}") as ws:
+        assert ws.receive_json()["event"] == "participant_joined"
+        # The socket cached the participant row while they were still host.
+        client.post(f"/rooms/{code}/transfer", json={"username": "hg"}, headers=host)
+        assert ws.receive_json()["event"] == "host_transferred"
+
+        # Skip is dispatched first, then the like: events arrive in order, so
+        # a stale host role would surface as current_track_changed ahead of
+        # vote_changed.
+        ws.send_json({"event": "skip", "data": {}})
+        ws.send_json({"event": "like", "data": {"track_id": queued["id"]}})
+
+        first = ws.receive_json()["event"]
+        assert first == "vote_changed"
+
+    current = client.get(f"/rooms/{code}/current", headers=host).json()
+    assert current["track"] is not None
+    assert current["track"]["id"] == track["id"]

@@ -34,6 +34,25 @@ def test_rest_propose_broadcasts_track_added(client):
         assert event["data"]["title"] == "Sky call"
 
 
+def test_ws_propose_without_youtube_id_broadcasts_track_added(client):
+    code, _, _, host_token, guest_token = setup_room(client)
+    with client.websocket_connect(f"/rooms/{code}/ws?token={host_token}") as host_ws:
+        assert host_ws.receive_json()["event"] == "participant_joined"
+        with client.websocket_connect(f"/rooms/{code}/ws?token={guest_token}") as guest_ws:
+            assert guest_ws.receive_json()["event"] == "participant_joined"
+            assert host_ws.receive_json()["event"] == "participant_joined"
+
+            guest_ws.send_json({
+                "event": "propose_track",
+                "data": {"title": "Sky call", "artist": "Artist"},
+            })
+
+            event = host_ws.receive_json()
+            assert event["event"] == "track_added"
+            assert event["data"]["title"] == "Sky call"
+            assert event["data"]["youtube_id"] == ""
+
+
 def test_rest_like_broadcasts_vote_changed_and_queue_updated(client):
     code, host_headers, _, host_token, _ = setup_room(client)
     with client.websocket_connect(f"/rooms/{code}/ws?token={host_token}") as ws:
