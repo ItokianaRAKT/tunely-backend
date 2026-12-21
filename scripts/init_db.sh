@@ -28,8 +28,9 @@ echo "==> Creating database '$DB_NAME'..."
 psql -U "$DB_USER" -h "$DB_HOST" -p "$DB_PORT" -d postgres -c \
     "CREATE DATABASE $DB_NAME"
 
-echo "==> Applying schema..."
-psql -U "$DB_USER" -h "$DB_HOST" -p "$DB_PORT" -d "$DB_NAME" -f "$SCRIPT_DIR/schema.sql"
+echo "==> Applying migrations..."
+DATABASE_URL="postgresql://$DB_USER:$DB_PASS@$DB_HOST:$DB_PORT/$DB_NAME" \
+    alembic upgrade head
 
 echo "==> Seeding data..."
 psql -U "$DB_USER" -h "$DB_HOST" -p "$DB_PORT" -d "$DB_NAME" -f "$SCRIPT_DIR/seed.sql"

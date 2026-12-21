@@ -8,36 +8,6 @@ from urllib.request import Request, urlopen
 DEFAULT_MAX_DURATION_SECONDS = 600
 
 
-def _first_int(value: Any) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(float(value))
-        except (TypeError, ValueError):
-            return None
-    return None
-
-
-def _parse_duration_seconds(raw: Any) -> int | None:
-    if raw is None:
-        return None
-    if isinstance(raw, str):
-        text = raw.strip()
-        if not text:
-            return None
-        if re.fullmatch(r"\d+", text):
-            return int(text)
-        match = re.search(r"(\d+)", text)
-        if match:
-            return int(match.group(1))
-    return _first_int(raw)
-
-
 @lru_cache(maxsize=256)
 def resolve_youtube_video_id(
     title: str,
@@ -138,24 +108,9 @@ def resolve_track_metadata(
     }
 
 
-def search_video_id(
-    title: str,
-    artist: str | None = None,
-    *,
-    max_duration_seconds: int = DEFAULT_MAX_DURATION_SECONDS,
-) -> str | None:
-    return resolve_youtube_video_id(title, artist, max_duration_seconds=max_duration_seconds)
-
-
-def build_youtube_watch_url(video_id: str) -> str:
-    return f"https://www.youtube.com/watch?v={video_id}"
-
-
 __all__ = [
     "DEFAULT_MAX_DURATION_SECONDS",
-    "build_youtube_watch_url",
     "fetch_youtube_video_metadata",
     "resolve_track_metadata",
     "resolve_youtube_video_id",
-    "search_video_id",
 ]
