@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS participants (
     username VARCHAR(50) NOT NULL,
     room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
     role VARCHAR(10) NOT NULL DEFAULT 'guest',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
     joined_at TIMESTAMPTZ DEFAULT NOW(),
     UNIQUE(room_id, username)
 );
