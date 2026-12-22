@@ -1,6 +1,7 @@
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import get_clerk_token_payload
@@ -25,24 +26,25 @@ def resolve_user_from_token(token: str, db: Session) -> User | None:
         return None
 
     user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
-    if user is None:
-        # Auto-provision user from Clerk token
-        # Clerk may provide username in different fields
-        username = (
-            payload.get("username")
-            or payload.get("preferred_username")
-            or f"user_{clerk_user_id[:8]}"
-        )
-        email = payload.get("email") or payload.get("primary_email")
-        user = User(
-            clerk_user_id=clerk_user_id,
-            username=str(username)[:100],
-            email=email,
-        )
-        db.add(user)
+    if user is not None:
+        return user
+    # Clerk ids are time-ordered ("user_3No…"): only their tail is random enough to be unique.
+    username = str(
+        payload.get("username") or payload.get("preferred_username") or f"user_{clerk_user_id[-8:]}"
+    )[:100]
+    email = payload.get("email") or payload.get("primary_email")
+    db.add(User(clerk_user_id=clerk_user_id, username=username, email=email))
+    try:
         db.commit()
-        db.refresh(user)
-    return user
+    except IntegrityError:
+        db.rollback()
+        # A parallel request created this account, or its username/email is taken.
+        user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
+        if user is not None:
+            return user
+        db.add(User(clerk_user_id=clerk_user_id, username=clerk_user_id[:100]))
+        db.commit()
+    return db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
 
 
 def get_current_user(
