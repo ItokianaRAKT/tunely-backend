@@ -250,9 +250,8 @@ async def handle_add_track(
         resolved = await asyncio.to_thread(resolve_track_metadata, title, artist)
         if resolved is None:
             return "TRACK_NOT_FOUND"
+        # Only the video comes from YouTube: the iTunes title and artist stay.
         video_id = resolved["video_id"]
-        title = resolved["title"]
-        artist = resolved["artist"]
     video_id = str(video_id)
     # Check for duplicate in active queue/playing
     existing = db.scalar(

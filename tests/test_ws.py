@@ -350,3 +350,34 @@ def test_kicked_proposer_cannot_reconnect(client, auth_headers, second_user_head
             receive(host, "participant_kicked")
     # A page reload must not bring them back through the track they proposed.
     assert close_code(client, path, [token_of(second_user_headers)]) == 4003
+
+
+def test_resolved_track_keeps_the_itunes_title(client, auth_headers, monkeypatch):
+    monkeypatch.setattr(
+        ws_module,
+        "resolve_track_metadata",
+        lambda title, artist: {
+            "video_id": "4NRXx6U8ABQ",
+            "title": "The Weeknd - Blinding Lights (Official Video)",
+            "artist": "TheWeekndVEVO",
+        },
+    )
+    code = create_room(client, auth_headers)["code"]
+    with client.websocket_connect(
+        f"/rooms/{code}/ws", subprotocols=[token_of(auth_headers)]
+    ) as host:
+        receive(host, "ROOM_STATE")
+        host.send_text(
+            json.dumps(
+                {
+                    "event": "ADD_TRACK",
+                    "data": {"title": "Blinding Lights", "artist": "The Weeknd"},
+                }
+            )
+        )
+        track = receive(host, "track_added")
+    assert (track["title"], track["artist"], track["videoId"]) == (
+        "Blinding Lights",
+        "The Weeknd",
+        "4NRXx6U8ABQ",
+    )
