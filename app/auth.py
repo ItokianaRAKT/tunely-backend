@@ -2,25 +2,45 @@ import os
 from typing import Any
 
 import jwt
+from dotenv import load_dotenv
 
-CLERK_JWKS_URL = os.getenv("CLERK_JWKS_URL")
+load_dotenv()
+
 CLERK_ISSUER = os.getenv("CLERK_ISSUER")
 CLERK_AUDIENCE = os.getenv("CLERK_AUDIENCE")
+# The JWKS endpoint follows the OpenID discovery convention
+# ({issuer}/.well-known/jwks.json), so only the issuer is required.
+# CLERK_JWKS_URL stays available as an explicit override (self-hosted
+# Clerk instances whose JWKS lives elsewhere).
+CLERK_JWKS_URL = os.getenv("CLERK_JWKS_URL") or (
+    f"{CLERK_ISSUER.rstrip('/')}/.well-known/jwks.json" if CLERK_ISSUER else None
+)
 
-# Compatibility names for legacy imports that still expect JWT constants.
-SECRET_KEY = CLERK_JWKS_URL or "clerk-jwks"
-ALGORITHM = "RS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24
+
+_jwk_client: jwt.PyJWKClient | None = None
+
+
+def get_jwk_client() -> jwt.PyJWKClient:
+    global _jwk_client
+    if not CLERK_JWKS_URL:
+        raise RuntimeError(
+            "Clerk JWKS endpoint is not configured: set CLERK_ISSUER "
+            "(or CLERK_JWKS_URL for a custom endpoint)"
+        )
+    if _jwk_client is None:
+        _jwk_client = jwt.PyJWKClient(CLERK_JWKS_URL)
+    return _jwk_client
 
 
 def get_clerk_token_payload(token: str) -> dict[str, Any]:
     if not token:
         raise ValueError("Missing bearer token")
-    if not CLERK_JWKS_URL:
-        raise RuntimeError("CLERK_JWKS_URL is not configured")
 
-    signing_key = jwt.PyJWKClient(CLERK_JWKS_URL).get_signing_key_from_jwt(token)
-    decode_kwargs: dict[str, Any] = {"algorithms": ["RS256"]}
+    signing_key = get_jwk_client().get_signing_key_from_jwt(token)
+    decode_kwargs: dict[str, Any] = {
+        "algorithms": ["RS256"],
+        "options": {"require": ["sub", "exp"]},
+    }
     if CLERK_ISSUER:
         decode_kwargs["issuer"] = CLERK_ISSUER
     if CLERK_AUDIENCE:

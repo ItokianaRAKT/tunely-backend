@@ -1,29 +1,25 @@
 import secrets
 import string
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_user
 from app.models.room import Room
-from app.models.participant import Participant
-from app.models.track_proposal import TrackProposal
+from app.models.room_member import RoomMember
 from app.models.user import User
-from app.models.vote import Vote
+from app.routes.ws import broadcast_event, room_state_payload
 from app.schemas.room import (
     HostTransfer,
-    Participant as ParticipantSchema,
-    Room as RoomSchema,
     RoomCreate,
     RoomDetail,
+    RoomParticipant,
 )
-from app.schemas.track_proposal import TrackProposalCreate, TrackProposal as TrackProposalSchema
-from app.schemas.vote import VoteResponse
-from app.services.player import skip_to_next
-from app.services.queue import get_queue
-from app.routes.ws import manager
+from app.schemas.room import (
+    Room as RoomSchema,
+)
 
 router = APIRouter(
     prefix="/rooms",
@@ -52,18 +48,59 @@ def get_room_by_code(code: str, db: Session) -> Room:
     return room
 
 
-def get_current_participant(code: str, user: User, db: Session) -> Participant:
+def get_room_participants(code: str, db: Session) -> list[RoomParticipant]:
+    """Get room participants from persisted membership, host included."""
+    room = get_room_by_code(code, db)
+    members = db.scalars(
+        select(RoomMember)
+        .join(User, User.clerk_user_id == RoomMember.user_id)
+        .where(RoomMember.room_id == room.id)
+    ).all()
+
+    participants = [
+        RoomParticipant(
+            username=member.user.username,
+            role="host" if member.user_id == room.host_id else member.role,
+            user_id=member.user_id,
+        )
+        for member in members
+    ]
+
+    # The host is always a participant, even on rooms predating room_members.
+    if room.host_id and not any(p.user_id == room.host_id for p in participants):
+        host = db.scalar(select(User).where(User.clerk_user_id == room.host_id))
+        if host:
+            participants.insert(
+                0, RoomParticipant(username=host.username, role="host", user_id=host.clerk_user_id)
+            )
+
+    return participants
+
+
+def verify_room_access(code: str, user: User, db: Session) -> Room:
+    """Verify the user is the host or a persisted member."""
     room = get_room_by_code(code, db)
 
-    participant = db.scalar(
-        select(Participant)
-        .where(Participant.room_id == room.id)
-        .where(Participant.username == user.username)
-    )
-    if not participant:
-        raise HTTPException(status_code=403, detail="You are not in this room")
+    if room.host_id == user.clerk_user_id:
+        return room
 
-    return participant
+    member = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == user.clerk_user_id)
+    )
+    if member:
+        return room
+
+    raise HTTPException(status_code=403, detail="You are not in this room")
+
+
+def verify_host(code: str, user: User, db: Session) -> Room:
+    """Verify user is the host of the room."""
+    room = get_room_by_code(code, db)
+    if room.host_id != user.clerk_user_id:
+        raise HTTPException(status_code=403, detail="Only the host can perform this action")
+    return room
 
 
 @router.post("/", response_model=RoomSchema, status_code=201)
@@ -74,15 +111,10 @@ def create_room(
 ):
     code = get_unique_code(db)
 
-    new_room = Room(name=room.name, code=code, is_active=True)
+    new_room = Room(name=room.name, code=code, is_active=True, host_id=current_user.clerk_user_id)
     db.add(new_room)
     db.flush()
-
-    host = Participant(username=current_user.username, room_id=new_room.id, role="host")
-    db.add(host)
-    db.flush()
-
-    new_room.created_by = host.id
+    db.add(RoomMember(room_id=new_room.id, user_id=current_user.clerk_user_id, role="host"))
     db.commit()
     db.refresh(new_room)
     return new_room
@@ -95,54 +127,45 @@ def get_room(
     current_user: User = Depends(get_current_user),
 ):
     room = get_room_by_code(code, db)
-    get_current_participant(code, current_user, db)
-    participants = db.scalars(
-        select(Participant).where(Participant.room_id == room.id)
-    ).all()
+    verify_room_access(code, current_user, db)
+    participants = get_room_participants(code, db)
 
     return RoomDetail(
         id=room.id,
         name=room.name,
         code=room.code,
         is_active=room.is_active,
-        created_by=room.created_by,
+        host_id=room.host_id,
+        player_user_id=room.player_user_id,
+        mode=room.mode,
+        is_playing=room.is_playing,
+        start_at=room.start_at,
+        paused_at_position=room.paused_at_position,
         participants=participants,
     )
 
 
+# Lifecycle routes are sync (run in the threadpool, so DB calls never block the
+# sockets' event loop); their broadcasts go out as background tasks on the loop.
 @router.delete("/{code}")
-async def delete_room(
+def delete_room(
     code: str,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    participant = get_current_participant(code, current_user, db)
+    room = verify_host(code, current_user, db)
 
-    room = get_room_by_code(code, db)
-
-    if room.created_by != participant.id:
-        raise HTTPException(status_code=403, detail="Only the host can delete the room")
-
-    room.created_by = None
-    db.flush()
     db.delete(room)
     db.commit()
-    await manager.broadcast(code, "room_closed", {"code": code})
+    background.add_task(broadcast_event, code, "room_closed", {"code": code})
     return {"message": "Room deleted", "code": code}
 
 
-def queue_payload(db: Session, room_id: int) -> dict:
-    return {
-        "tracks": [
-            {"id": t.id, "title": t.title, "vote_count": t.vote_count}
-            for t in get_queue(db, room_id)
-        ]
-    }
-
-
-@router.post("/{code}/join", response_model=ParticipantSchema, status_code=201)
-async def join_room(
+@router.post("/{code}/join", response_model=RoomParticipant, status_code=201)
+def join_room(
     code: str,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -151,377 +174,115 @@ async def join_room(
     if not room.is_active:
         raise HTTPException(status_code=400, detail="Room is no longer active")
 
-    existing = db.scalar(
-        select(Participant)
-        .where(Participant.room_id == room.id)
-        .where(Participant.username == current_user.username)
+    role = "host" if room.host_id == current_user.clerk_user_id else "guest"
+    member = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == current_user.clerk_user_id)
     )
-    if existing:
-        raise HTTPException(status_code=409, detail="Already in this room")
+    if member is None:
+        db.add(RoomMember(room_id=room.id, user_id=current_user.clerk_user_id, role=role))
+        db.commit()
 
-    participant = Participant(
+    participant = RoomParticipant(
         username=current_user.username,
-        room_id=room.id,
-        role="guest",
+        role=role,
+        user_id=current_user.clerk_user_id,
     )
-    db.add(participant)
-    db.commit()
-    db.refresh(participant)
-    await manager.broadcast(code, "participant_joined", {
-        "username": participant.username,
-        "role": participant.role,
-    })
+    background.add_task(
+        broadcast_event,
+        code,
+        "participant_joined",
+        {
+            "username": participant.username,
+            "role": participant.role,
+            "userId": participant.user_id,
+        },
+    )
     return participant
 
 
 @router.post("/{code}/leave")
-async def leave_room(
+def leave_room(
     code: str,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    participant = get_current_participant(code, current_user, db)
+    room = get_room_by_code(code, db)
 
-    if participant.role == "host":
+    if room.host_id == current_user.clerk_user_id:
         raise HTTPException(
             status_code=400,
             detail="Transfer the host role to another participant before leaving",
         )
 
-    username = participant.username
-    db.delete(participant)
-    db.commit()
+    member = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == current_user.clerk_user_id)
+    )
+    if member:
+        db.delete(member)
+        db.commit()
 
-    await manager.broadcast(code, "participant_left", {"username": username})
+    username = current_user.username
+    background.add_task(broadcast_event, code, "participant_left", {"username": username})
     return {"message": "Left room", "code": code}
 
 
-@router.post("/{code}/transfer", response_model=ParticipantSchema)
-async def transfer_host(
+@router.post("/{code}/transfer", response_model=RoomParticipant)
+def transfer_host(
     code: str,
     payload: HostTransfer,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    participant = get_current_participant(code, current_user, db)
-    room = get_room_by_code(code, db)
+    room = verify_host(code, current_user, db)
 
-    if participant.role != "host":
-        raise HTTPException(
-            status_code=403, detail="Only the host can transfer the host role"
-        )
+    target_user = db.scalar(select(User).where(User.username == payload.username))
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
 
-    target = db.scalar(
-        select(Participant)
-        .where(Participant.room_id == room.id)
-        .where(Participant.username == payload.username)
+    member = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == target_user.clerk_user_id)
     )
-    if not target:
-        raise HTTPException(status_code=404, detail="Participant not found")
-    if target.id == participant.id:
+    if not member and room.host_id != target_user.clerk_user_id:
+        raise HTTPException(status_code=404, detail="Participant not found in this room")
+
+    if target_user.clerk_user_id == current_user.clerk_user_id:
         raise HTTPException(status_code=400, detail="You are already the host")
 
-    participant.role = "guest"
-    target.role = "host"
-    room.created_by = target.id
-    db.commit()
-    db.refresh(target)
-
-    await manager.broadcast(code, "host_transferred", {
-        "username": target.username,
-        "role": target.role,
-    })
-    return target
-
-
-@router.get("/{code}/tracks", response_model=list[TrackProposalSchema])
-def get_room_tracks(
-    code: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    get_current_participant(code, current_user, db)
-
-    room = get_room_by_code(code, db)
-    tracks = get_queue(db, room.id)
-    return tracks
-
-
-@router.post("/{code}/tracks", response_model=TrackProposalSchema, status_code=201)
-async def propose_track(
-    code: str,
-    track: TrackProposalCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    participant = get_current_participant(code, current_user, db)
-
-    room = get_room_by_code(code, db)
-
-    duplicate = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.room_id == room.id)
-        .where(TrackProposal.youtube_id == track.youtube_id)
-        .where(TrackProposal.status == "queued")
+    room.host_id = target_user.clerk_user_id
+    if member:
+        member.role = "host"
+    old_host = db.scalar(
+        select(RoomMember)
+        .where(RoomMember.room_id == room.id)
+        .where(RoomMember.user_id == current_user.clerk_user_id)
     )
-    if duplicate:
-        raise HTTPException(status_code=409, detail="Track already in queue")
-
-    proposal = TrackProposal(
-        room_id=room.id,
-        proposed_by=participant.id,
-        title=track.title,
-        artist=track.artist,
-        youtube_id=track.youtube_id,
-        status="queued",
-        vote_count=0,
-    )
-    db.add(proposal)
-    db.commit()
-    db.refresh(proposal)
-    await manager.broadcast(code, "track_added", {
-        "id": proposal.id,
-        "title": proposal.title,
-        "artist": proposal.artist,
-        "youtube_id": proposal.youtube_id,
-        "vote_count": proposal.vote_count,
-        "proposed_by": current_user.username,
-    })
-    return proposal
-
-
-@router.delete("/{code}/tracks/{track_id}")
-async def remove_track(
-    code: str,
-    track_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    participant = get_current_participant(code, current_user, db)
-
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-        .where(TrackProposal.room_id == participant.room_id)
-    )
-    if not proposal:
-        raise HTTPException(status_code=404, detail="Track not found")
-
-    if proposal.proposed_by != participant.id:
-        raise HTTPException(status_code=403, detail="Only the proposer can remove this track")
-
-    has_like = db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == proposal.id)
-        .where(Vote.value == 1)
-    )
-    if has_like:
-        raise HTTPException(
-            status_code=400, detail="Cannot remove a track that has been liked"
-        )
-
-    db.delete(proposal)
-    db.commit()
-    await manager.broadcast(code, "track_removed", {"track_id": track_id})
-    return {"message": "Track removed", "track_id": track_id}
-
-
-def get_queued_proposal(db: Session, participant: Participant, track_id: int) -> TrackProposal:
-    proposal = db.scalar(
-        select(TrackProposal)
-        .where(TrackProposal.id == track_id)
-        .where(TrackProposal.room_id == participant.room_id)
-        .where(TrackProposal.status == "queued")
-    )
-    if not proposal:
-        raise HTTPException(status_code=404, detail="Track not found in queue")
-    return proposal
-
-
-def get_participant_vote(db: Session, participant: Participant, track_id: int) -> Vote | None:
-    return db.scalar(
-        select(Vote)
-        .where(Vote.proposal_id == track_id)
-        .where(Vote.user_id == participant.id)
-    )
-
-
-async def set_vote(
-    db: Session,
-    code: str,
-    participant: Participant,
-    username: str,
-    track_id: int,
-    value: int,
-) -> int:
-    proposal = get_queued_proposal(db, participant, track_id)
-
-    vote = get_participant_vote(db, participant, track_id)
-    if vote:
-        if vote.value == value:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "Already liked this track"
-                    if value == 1
-                    else "Already disliked this track"
-                ),
-            )
-        proposal.vote_count += 2 * value
-        vote.value = value
-    else:
-        db.add(Vote(proposal_id=track_id, user_id=participant.id, value=value))
-        proposal.vote_count += value
+    if old_host:
+        old_host.role = "guest"
     db.commit()
 
-    await manager.broadcast(code, "vote_changed", {
-        "track_id": track_id,
-        "vote_count": proposal.vote_count,
-        "value": value,
-        "username": username,
-    })
-    await manager.broadcast(code, "queue_updated", queue_payload(db, proposal.room_id))
-    return proposal.vote_count
-
-
-async def clear_vote(
-    db: Session,
-    code: str,
-    participant: Participant,
-    username: str,
-    track_id: int,
-    value: int,
-) -> int:
-    vote = get_participant_vote(db, participant, track_id)
-    if not vote or vote.value != value:
-        raise HTTPException(
-            status_code=404,
-            detail="Like not found" if value == 1 else "Dislike not found",
-        )
-
-    proposal = db.scalar(select(TrackProposal).where(TrackProposal.id == track_id))
-    proposal.vote_count -= value
-    db.delete(vote)
-    db.commit()
-
-    await manager.broadcast(code, "vote_changed", {
-        "track_id": track_id,
-        "vote_count": proposal.vote_count,
-        "value": value,
-        "username": username,
-    })
-    await manager.broadcast(code, "queue_updated", queue_payload(db, proposal.room_id))
-    return proposal.vote_count
-
-
-@router.post("/{code}/tracks/{track_id}/like", response_model=VoteResponse)
-async def like_track(
-    code: str,
-    track_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    participant = get_current_participant(code, current_user, db)
-    vote_count = await set_vote(db, code, participant, current_user.username, track_id, 1)
-    return VoteResponse(message="Liked", vote_count=vote_count)
-
-
-@router.delete("/{code}/tracks/{track_id}/like", response_model=VoteResponse)
-async def unlike_track(
-    code: str,
-    track_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    participant = get_current_participant(code, current_user, db)
-    vote_count = await clear_vote(db, code, participant, current_user.username, track_id, 1)
-    return VoteResponse(message="Unliked", vote_count=vote_count)
-
-
-@router.post("/{code}/tracks/{track_id}/dislike", response_model=VoteResponse)
-async def dislike_track(
-    code: str,
-    track_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    participant = get_current_participant(code, current_user, db)
-    vote_count = await set_vote(db, code, participant, current_user.username, track_id, -1)
-    return VoteResponse(message="Disliked", vote_count=vote_count)
-
-
-@router.delete("/{code}/tracks/{track_id}/dislike", response_model=VoteResponse)
-async def undislike_track(
-    code: str,
-    track_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    participant = get_current_participant(code, current_user, db)
-    vote_count = await clear_vote(db, code, participant, current_user.username, track_id, -1)
-    return VoteResponse(message="Undisliked", vote_count=vote_count)
-
-
-@router.get("/{code}/current")
-def get_current_track(
-    code: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    get_current_participant(code, current_user, db)
-
-    room = get_room_by_code(code, db)
-    if not room or not room.current_track_id:
-        return {"track": None}
-
-    track = db.scalar(
-        select(TrackProposal).where(TrackProposal.id == room.current_track_id)
+    target_participant = RoomParticipant(
+        username=target_user.username,
+        role="host",
+        user_id=target_user.clerk_user_id,
     )
-    if not track:
-        return {"track": None}
 
-    return {
-        "track": {
-            "id": track.id,
-            "title": track.title,
-            "artist": track.artist,
-            "youtube_id": track.youtube_id,
-            "vote_count": track.vote_count,
-        }
-    }
-
-
-@router.post("/{code}/current/next")
-async def skip_to_next_track(
-    code: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    participant = get_current_participant(code, current_user, db)
-
-    if participant.role != "host":
-        raise HTTPException(status_code=403, detail="Only the host can skip tracks")
-
-    room = get_room_by_code(code, db)
-
-    next_track = skip_to_next(db, room)
-
-    await manager.broadcast(code, "current_track_changed", {
-        "id": room.current_track_id,
-        "title": next_track.title if next_track else None,
-        "artist": next_track.artist if next_track else None,
-        "youtube_id": next_track.youtube_id if next_track else None,
-    })
-
-    if next_track:
-        return {
-            "message": "Skipped to next track",
-            "track": {
-                "id": next_track.id,
-                "title": next_track.title,
-                "artist": next_track.artist,
-                "youtube_id": next_track.youtube_id,
-            },
-        }
-    else:
-        return {"message": "No more tracks in queue", "track": None}
+    background.add_task(
+        broadcast_event,
+        code,
+        "host_transferred",
+        {
+            "username": target_user.username,
+            "role": "host",
+            "userId": target_user.clerk_user_id,
+        },
+    )
+    background.add_task(broadcast_event, code, "ROOM_STATE", room_state_payload(room, db))
+    return target_participant

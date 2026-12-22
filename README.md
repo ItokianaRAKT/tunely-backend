@@ -2,6 +2,8 @@
 
 Real-time collaborative playlist API. Create rooms, share YouTube links, propose songs and vote — the most voted tracks play first.
 
+Authentication is delegated to **Clerk**: the API verifies Clerk session JWTs against Clerk's JWKS and provisions users on first sight. Real-time room state is synchronized over **WebSocket**; REST is kept for one-shot actions (room creation, join, initial state).
+
 ## Tech Stack
 
 - **Python 3.11+**
@@ -10,7 +12,7 @@ Real-time collaborative playlist API. Create rooms, share YouTube links, propose
 - **PostgreSQL** — database
 - **psycopg 3** — PostgreSQL driver
 - **Pydantic v2** — data validation
-- **python-jose + bcrypt** — JWT auth
+- **PyJWT** — Clerk JWT verification (RS256 via JWKS)
 - **Uvicorn** — ASGI server
 - **WebSockets** — real-time room events
 
@@ -18,26 +20,21 @@ Real-time collaborative playlist API. Create rooms, share YouTube links, propose
 
 - Python 3.11 or higher
 - PostgreSQL 12 or higher
-- pip
+- A Clerk instance (issuer, and optionally audience)
 
 ## Installation
 
 ```bash
-# Clone the repository
 git clone https://github.com/ItokianaRAKT/tunely-api.git
 cd tunely-api
 
-# Create and activate a virtual environment
 python -m venv .venv
-source .venv/bin/activate  # Linux/macOS
-# .venv\Scripts\activate   # Windows
+source .venv/bin/activate
 
-# Install dependencies
 pip install -r requirements.txt
 
-# Configure environment variables
 cp .env.example .env
-# Edit .env with your PostgreSQL credentials and JWT secret
+# Set your PostgreSQL credentials and CLERK_ISSUER (and CLERK_AUDIENCE if used)
 ```
 
 ## Environment Variables
@@ -50,47 +47,48 @@ cp .env.example .env
 | `DATABASE_PORT` | PostgreSQL port | no | `5432` |
 | `DATABASE_NAME` | Database name | no | `tunely` |
 | `DATABASE_URL` | Full SQLAlchemy URL override (skips the fields above) | no | — |
-| `JWT_SECRET_KEY` | Secret used to sign JWTs | yes (production) | insecure default (refused when `APP_ENV=production`) |
-| `APP_ENV` | Runtime environment (`production` triggers strict checks) | no | — |
-| `CORS_ORIGINS` | Comma-separated allowed CORS origins (`*` for development) | no | `*` |
+| `CLERK_ISSUER` | Clerk issuer, used to derive the JWKS URL | yes | — |
+| `CLERK_AUDIENCE` | Expected JWT audience | no | — |
+| `CLERK_JWKS_URL` | Explicit JWKS URL override | no | `{CLERK_ISSUER}/.well-known/jwks.json` |
+| `CORS_ORIGINS` | Comma-separated allowed origins | no | `http://localhost:5173,http://127.0.0.1:5173` |
 
-Generate a strong JWT secret with:
-
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
+`CLERK_ISSUER` and `CLERK_AUDIENCE` are required for token verification; without them every authenticated request is rejected.
 
 ## Database
 
-Two equivalent ways to initialize the schema. Use only one of them.
+Alembic is the source of truth for the schema.
 
 ```bash
-# Option A — reset script (drops, re-creates and seeds the database)
+# Create the database, apply all migrations and seed it
 ./scripts/init_db.sh
 
-# Option B — create tables only (no seed), via the ORM
+# Or, with an already-created database:
+alembic upgrade head
+
+# Table creation only (no migrations history, no seed):
 python -m app.init_db
 ```
 
-To create the database manually first:
-
-```bash
-createdb -U your_user tunely
-```
+`scripts/schema.sql` is a reference dump of the migrated schema; `scripts/seed.sql` is optional sample data keyed by Clerk user IDs.
 
 ## Running
 
 ```bash
-# Development (with auto-reload)
-uvicorn app.main:app --reload
-
-# Production
+uvicorn app.main:app --reload              # development
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-The API is available at `http://127.0.0.1:8000`.
+### Production
 
-Interactive documentation is available at `http://127.0.0.1:8000/docs` (Swagger UI) or `http://127.0.0.1:8000/redoc` (ReDoc).
+- **Run a single worker** (no `--workers N`): connected sockets, skip votes and end-of-track
+  timers live in the process memory, so a second worker would split each room in two.
+- Set `CORS_ORIGINS` to the frontend's production origin, and point `CLERK_ISSUER` at the
+  Clerk **production** instance.
+- Run `alembic upgrade head` before starting a new version.
+- Rooms that nobody has opened for **7 days** are deleted, with their queue and votes, by a
+  sweep that runs at startup and then every hour.
+
+Docs: `http://127.0.0.1:8000/docs`.
 
 ## Testing
 
@@ -99,94 +97,62 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Tests run against a temporary SQLite database and need no PostgreSQL instance.
+Tests run against a temporary SQLite database and need no PostgreSQL or Clerk instance.
+
+## Authentication
+
+All `/rooms/*` and `/playlists/*` routes require a Clerk session token:
+
+```
+Authorization: Bearer <clerk-session-jwt>
+```
+
+`GET /auth/me` returns the provisioned user for the current token. User creation and login happen in Clerk, not in this API.
+
+Users are created on their first request. Their `username` comes from the token's `username` (or `preferred_username`) claim; Clerk's default session token carries neither, so add it under *Sessions → Customize session token*, e.g. `{"username": "{{user.username}}", "email": "{{user.primary_email_address}}"}`. Without it, users get `user_<last 8 characters of their Clerk id>`.
+
+The WebSocket endpoint takes the same token, as described under [WebSocket events](#websocket-events).
 
 ## Endpoints
 
-All `/rooms/*` routes require a Bearer token. Authenticate via `/auth/register` + `/auth/login`.
-
-### Auth
-
-| Method | Endpoint | Description | Status |
-|--------|----------|-------------|--------|
-| `POST` | `/auth/register` | Create a user (`email`, `username`, `password`) | `201` / `409` |
-| `POST` | `/auth/login` | Login with `email` + `password`, returns JWT | `200` / `401` |
-| `GET` | `/auth/me` | Current user | `200` / `401` |
-
 ### Playlists
 
-| Method | Endpoint | Description | Status |
-|--------|----------|-------------|--------|
-| `GET` | `/playlists/` | List all playlists | `200` |
-| `GET` | `/playlists/{id}` | Get a playlist by ID | `200` / `404` |
-| `POST` | `/playlists/` | Create a playlist | `201` |
-| `DELETE` | `/playlists/{id}` | Delete a playlist | `200` / `404` |
-| `GET` | `/playlists/{id}/tracks` | Get tracks of a playlist (ordered by position) | `200` / `404` |
-| `POST` | `/playlists/{id}/tracks` | Add a track to a playlist | `201` / `404` / `409` |
-| `DELETE` | `/playlists/{id}/tracks/{track_id}` | Remove a track from a playlist | `200` / `404` |
+Playlists are private to their owner.
 
-### Rooms & Queue
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/playlists/` | List the current user's playlists |
+| `GET` | `/playlists/{id}` | Get one of the current user's playlists |
+| `POST` | `/playlists/` | Create a playlist |
+| `DELETE` | `/playlists/{id}` | Delete a playlist |
+| `GET` | `/playlists/{id}/tracks` | Tracks ordered by position |
+| `POST` | `/playlists/{id}/tracks` | Add a track |
+| `DELETE` | `/playlists/{id}/tracks/{track_id}` | Remove a track |
 
-| Method | Endpoint | Description | Status |
-|--------|----------|-------------|--------|
-| `POST` | `/rooms/` | Create a room; creator becomes the host. Returns a 6-char code | `201` |
-| `GET` | `/rooms/{code}` | Room details + participants | `200` / `403` / `404` |
-| `DELETE` | `/rooms/{code}` | Delete a room (host only) | `200` / `403` / `404` |
-| `POST` | `/rooms/{code}/join` | Join a room | `201` / `400` / `404` / `409` |
-| `POST` | `/rooms/{code}/leave` | Leave the room (the host must transfer the role first) | `200` / `400` / `403` / `404` |
-| `POST` | `/rooms/{code}/transfer` | Transfer the host role to another participant (host only, keeps a single host) | `200` / `400` / `403` / `404` |
-| `GET` | `/rooms/{code}/tracks` | Queue sorted by votes, then age | `200` / `403` / `404` |
-| `POST` | `/rooms/{code}/tracks` | Propose a track | `201` / `403` / `404` / `409` |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}` | Remove a queued track (proposer only, blocked once it has been liked) | `200` / `403` / `400` / `404` |
-| `POST` | `/rooms/{code}/tracks/{track_id}/like` | Upvote a track (+1) | `200` / `403` / `404` / `409` |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}/like` | Remove an upvote | `200` / `403` / `404` |
-| `POST` | `/rooms/{code}/tracks/{track_id}/dislike` | Downvote a track (-1) | `200` / `403` / `404` / `409` |
-| `DELETE` | `/rooms/{code}/tracks/{track_id}/dislike` | Remove a downvote | `200` / `403` / `404` |
-| `GET` | `/rooms/{code}/current` | Currently playing track | `200` / `403` / `404` |
-| `POST` | `/rooms/{code}/current/next` | Skip to next track (host only) | `200` / `403` / `404` |
+### Rooms
 
-### WebSocket
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `POST` | `/rooms/` | Create a room; creator becomes host |
+| `GET` | `/rooms/{code}` | Room details + participants |
+| `DELETE` | `/rooms/{code}` | Delete a room (host only) |
+| `POST` | `/rooms/{code}/join` | Join a room and persist membership |
+| `POST` | `/rooms/{code}/leave` | Leave (host must transfer first) |
+| `POST` | `/rooms/{code}/transfer` | Transfer host role by username |
 
-| Endpoint | Description |
-|----------|-------------|
-| `WS /rooms/{code}/ws?token=<jwt>` | Room event stream. Requires a room participant token |
+### WebSocket events
 
-Incoming events: `propose_track`, `like`, `unlike`, `dislike`, `undislike`, `skip`.
+Connect to `/rooms/{code}/ws` with the Clerk JWT as the WebSocket subprotocol (`new WebSocket(url, token)`); the server echoes it back. The socket is always accepted first, then closed with `4001` (missing or invalid token), `4004` (room not found), `4003` (not a member), `4403` (kicked) or `1011` (server error).
 
-Outgoing events: `participant_joined`, `participant_left`, `host_transferred`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `current_track_changed`, `room_closed`.
+Incoming: `HOST_PLAY`, `HOST_PAUSE`, `HOST_SEEK`, `HOST_SKIP` (optional `trackId`: ignored unless that track is still playing), `TRACK_DURATION`, `ADD_TRACK` / `PROPOSE_TRACK`, `REMOVE_TRACK`, `TOGGLE_VOTE` / `LIKE`, `UNLIKE` / `DISLIKE`, `VOTE_SKIP` / `SKIP`, `UPDATE_ROOM_SETTINGS`, `KICK_PARTICIPANT`.
 
-The same outgoing events are emitted when the equivalent actions are performed over REST.
+Outgoing: `ROOM_STATE`, `ERROR` (sent only to the sender: `{action, code}`, e.g. `ADD_TRACK` with `TRACK_NOT_FOUND`, `DUPLICATE_TRACK`, `MISSING_TITLE`, `NOT_A_MEMBER`; any command that fails server-side answers `SERVER_ERROR` and keeps the socket open), `SYNC_PLAY`, `SYNC_PAUSE`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `SKIP_VOTES_UPDATE`, `ROOM_SETTINGS_UPDATED`, `participant_joined`, `participant_left`, `participant_kicked`, `host_transferred`, `room_closed`.
 
-## Request Examples
+The server moves to the next track by itself when the current one ends (`startAt` + `durationSeconds`, plus 1.5 s). `durationSeconds` starts as the length sent with `ADD_TRACK`; the device that plays the audio (the host, or the room's `playerUserId`) reports the YouTube video's real length with `TRACK_DURATION {trackId, durationSeconds}`.
 
-```bash
-BASE=http://localhost:8000
+`ROOM_STATE.participants` lists the people currently connected (several devices of one account count once), and the vote-skip majority is taken among them.
 
-# Register + login
-curl -X POST $BASE/auth/register -H "Content-Type: application/json" \
-  -d '{"email": "bob@example.com", "username": "bob", "password": "password123"}'
-TOKEN=$(curl -s -X POST $BASE/auth/login -H "Content-Type: application/json" \
-  -d '{"email": "bob@example.com", "password": "password123"}' | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
-
-# Create a room and join it
-CODE=$(curl -s -X POST $BASE/rooms/ -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" -d '{"name": "Chill"}' | python -c "import sys,json;print(json.load(sys.stdin)['code'])")
-curl -X POST $BASE/rooms/$CODE/join -H "Authorization: Bearer $TOKEN"
-
-# Propose and like a track
-curl -X POST $BASE/rooms/$CODE/tracks -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"title": "Daylight", "artist": "David Kushner", "youtube_id": "MoN9ql6Yymw"}'
-TRACK_ID=1
-curl -X POST $BASE/rooms/$CODE/tracks/$TRACK_ID/like -H "Authorization: Bearer $TOKEN"
-
-# Playlists
-curl -X POST $BASE/playlists/ -H "Content-Type: application/json" \
-  -d '{"name": "Chill evening", "description": "Relaxed vibes"}'
-curl -X POST $BASE/playlists/1/tracks -H "Content-Type: application/json" \
-  -d '{"title": "Escapism", "artist": "RAYE", "youtube_id": "nCvjZCPzLJ8"}'
-curl $BASE/playlists/1/tracks
-```
+Queue, votes and playback go through the WebSocket only. The REST room actions emit `participant_joined` (join), `participant_left` (leave), `host_transferred` + `ROOM_STATE` (transfer) and `room_closed` (delete). Payload keys are camelCase and every payload carries `serverTime`.
 
 ## Project Structure
 
@@ -195,23 +161,19 @@ tunely-api/
 ├── app/
 │   ├── main.py              # FastAPI entry point (routers, CORS)
 │   ├── database.py          # DB config + session
-│   ├── auth.py              # JWT settings + env guards
-│   ├── deps.py              # bcrypt helpers, JWT creation, get_current_user
-│   ├── init_db.py           # Table initialization (ORM)
-│   ├── models/              # SQLAlchemy models (8 tables)
+│   ├── auth.py              # Clerk JWKS verification
+│   ├── deps.py              # get_current_user / token resolution
+│   ├── init_db.py           # Table creation (ORM)
+│   ├── models/              # SQLAlchemy models
 │   ├── routes/
-│   │   ├── auth.py          # register / login / me
-│   │   ├── playlists.py     # playlist + track CRUD
-│   │   ├── rooms.py         # rooms, queue, votes, skip
-│   │   └── ws.py            # WebSocket manager + handlers
+│   │   ├── auth.py          # /auth/me
+│   │   ├── playlists.py     # owner-scoped playlist CRUD
+│   │   ├── rooms.py         # room lifecycle (create, join, leave, transfer, delete)
+│   │   └── ws.py            # WebSocket handlers, end-of-track timers, idle-room expiry
 │   ├── schemas/             # Pydantic request/response models
-│   └── services/
-│       ├── queue.py         # Queue sorting + duplicate checks
-│       └── player.py        # Skip-to-next logic
-├── scripts/
-│   ├── init_db.sh           # Reset script (drop + create + schema + seed)
-│   ├── schema.sql           # SQL schema (all 8 tables)
-│   └── seed.sql             # Sample user, playlists and tracks
+│   └── services/            # Queue ordering + YouTube lookup
+├── alembic/versions/        # Schema migrations
+├── scripts/                 # Reset, schema reference and seed data
 ├── tests/                   # pytest suite (SQLite)
 ├── requirements.txt
 ├── requirements-dev.txt
