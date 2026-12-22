@@ -25,6 +25,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_BYTES = 16 * 1024
+# The next track starts this long after the current one's end, so its last note is heard.
+END_GRACE_MS = 1500
 ROOM_TTL = timedelta(days=7)
 EXPIRY_SWEEP_SECONDS = 3600
 
@@ -187,6 +189,7 @@ async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Se
     room.start_at = now_ms() - int(position * 1000)
     room.paused_at_position = position
     db.commit()
+    schedule_advance(code, room, db)
     await broadcast_event(
         code,
         "SYNC_PLAY",
@@ -206,6 +209,7 @@ async def handle_host_pause(code: str, user_id: str, data: dict[str, Any], db: S
     room.is_playing = False
     room.paused_at_position = as_float(data.get("pausedAtPosition"), room.paused_at_position)
     db.commit()
+    schedule_advance(code, room, db)
     await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": room.paused_at_position})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
@@ -220,6 +224,7 @@ async def handle_host_seek(code: str, user_id: str, data: dict[str, Any], db: Se
     if room.is_playing and room.start_at:
         room.start_at = now_ms() - int(position * 1000)
         db.commit()
+        schedule_advance(code, room, db)
         current = get_current_track_payload(room, db)
         await broadcast_event(
             code,
@@ -318,10 +323,8 @@ async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db:
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
-async def handle_host_skip(code: str, user_id: str, db: Session):
-    room = db.scalar(select(Room).where(Room.code == code))
-    if room is None or room.host_id != user_id:
-        return
+async def advance_queue(code: str, room: Room, db: Session) -> None:
+    """End the current track and start the top of the queue, or stop when it is empty."""
     waiting = get_queue(db, code)
     next_track = waiting[0] if waiting else None
     for playing in db.scalars(
@@ -329,27 +332,112 @@ async def handle_host_skip(code: str, user_id: str, db: Session):
     ).all():
         playing.status = "played"
     _vote_skip_state.pop(code, None)
+    room.paused_at_position = 0.0
     if next_track is None:
         room.is_playing = False
         room.start_at = None
-        room.paused_at_position = 0.0
         db.commit()
+        schedule_advance(code, room, db)
         await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
-    else:
-        next_track.status = "playing"
-        room.is_playing = True
-        room.start_at = now_ms()
-        room.paused_at_position = 0.0
-        db.commit()
-        await broadcast_event(
-            code,
-            "SYNC_PLAY",
-            {
-                "videoId": next_track.video_id or next_track.youtube_id or "",
-                "startAt": room.start_at,
-                "pausedAtPosition": 0.0,
-            },
+        return
+    next_track.status = "playing"
+    room.is_playing = True
+    room.start_at = now_ms()
+    db.commit()
+    schedule_advance(code, room, db)
+    await broadcast_event(
+        code,
+        "SYNC_PLAY",
+        {
+            "videoId": next_track.video_id or next_track.youtube_id or "",
+            "startAt": room.start_at,
+            "pausedAtPosition": 0.0,
+        },
+    )
+
+
+_advance_tasks: dict[str, asyncio.Task] = {}
+
+
+def schedule_advance(code: str, room: Room, db: Session) -> None:
+    """(Re)arm the timer that moves the room to its next track when the current one ends."""
+    previous = _advance_tasks.pop(code, None)
+    if previous is not None and previous is not asyncio.current_task():
+        previous.cancel()
+    current = db.scalar(select(Track).where(Track.room_code == code, Track.status == "playing"))
+    if not room.is_playing or room.start_at is None or current is None:
+        return
+    if current.duration_seconds <= 0:
+        return
+    end_at = room.start_at + current.duration_seconds * 1000 + END_GRACE_MS
+    _advance_tasks[code] = asyncio.create_task(
+        _advance_when_ended(code, current.id, room.start_at, max(0.0, (end_at - now_ms()) / 1000))
+    )
+
+
+async def _advance_when_ended(code: str, track_id: str, start_at: int, delay: float) -> None:
+    await asyncio.sleep(delay)
+    db = SessionLocal()
+    try:
+        room = db.scalar(select(Room).where(Room.code == code))
+        current = db.scalar(select(Track).where(Track.room_code == code, Track.status == "playing"))
+        # A pause, seek or skip since then re-armed this timer: only act on the same playback.
+        if (
+            room is not None
+            and room.is_playing
+            and room.start_at == start_at
+            and current is not None
+            and current.id == track_id
+        ):
+            await advance_queue(code, room, db)
+            await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+    except Exception:
+        logger.exception("Room %s auto-advance failed", code)
+    finally:
+        db.close()
+        if _advance_tasks.get(code) is asyncio.current_task():
+            _advance_tasks.pop(code, None)
+
+
+def resume_advance_timers() -> None:
+    """Re-arm the timers of rooms that were playing when the server restarted."""
+    with SessionLocal() as db:
+        for room in db.scalars(select(Room).where(Room.is_playing.is_(True))).all():
+            schedule_advance(room.code, room, db)
+
+
+async def handle_host_skip(code: str, user_id: str, data: dict[str, Any], db: Session):
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or room.host_id != user_id:
+        return
+    track_id = data.get("trackId")
+    if track_id:
+        current = db.scalar(select(Track).where(Track.room_code == code, Track.status == "playing"))
+        # A late skip aimed at a track that already ended must not skip the next one.
+        if current is None or current.id != str(track_id):
+            return
+    await advance_queue(code, room, db)
+    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+
+
+async def handle_track_duration(code: str, user_id: str, data: dict[str, Any], db: Session):
+    """The device playing the audio reports the video's real length (a clip can outlast iTunes')."""
+    room = db.scalar(select(Room).where(Room.code == code))
+    if room is None or user_id not in {room.host_id, room.player_user_id}:
+        return
+    duration = int(as_float(data.get("durationSeconds"), 0.0))
+    track = db.scalar(
+        select(Track).where(
+            Track.id == str(data.get("trackId") or ""),
+            Track.room_code == code,
+            Track.status == "playing",
         )
+    )
+    if track is None or not 0 < duration <= 4 * 3600 or track.duration_seconds == duration:
+        return
+    track.duration_seconds = duration
+    db.commit()
+    schedule_advance(code, room, db)
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -400,8 +488,7 @@ async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: 
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
-# Vote skip state stored in DB via a simple tracking mechanism
-# For simplicity, we track in memory with room-code keyed dict
+# room code -> users who voted to skip the current track (in memory: single worker)
 _vote_skip_state: dict[str, set[str]] = defaultdict(set)
 
 
@@ -415,40 +502,11 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
         return
     required = max(1, math.ceil(len(online) * 0.5))
     _vote_skip_state[code] &= online
-    current = db.scalar(select(Track).where(Track.room_code == code, Track.status == "playing"))
-    waiting = get_queue(db, code)
-    next_track = waiting[0] if waiting else None
-
     _vote_skip_state[code].add(user_id)
     count = len(_vote_skip_state[code])
     if count >= required:
-        _vote_skip_state[code].clear()
         count = 0
-        if current:
-            current.status = "played"
-        if next_track is not None:
-            next_track.status = "playing"
-            room.is_playing = True
-            room.start_at = now_ms()
-            room.paused_at_position = 0.0
-            db.commit()
-            await broadcast_event(
-                code,
-                "SYNC_PLAY",
-                {
-                    "videoId": next_track.video_id or next_track.youtube_id or "",
-                    "startAt": room.start_at,
-                    "pausedAtPosition": 0.0,
-                },
-            )
-        else:
-            room.is_playing = False
-            room.start_at = None
-            room.paused_at_position = 0.0
-            db.commit()
-            await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": 0.0})
-    else:
-        db.commit()
+        await advance_queue(code, room, db)
     await broadcast_event(code, "SKIP_VOTES_UPDATE", {"count": count, "required": required})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
@@ -603,7 +661,9 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
                 elif event == "VOTE_SKIP":
                     await handle_vote_skip(code, user_id, db)
                 elif event == "HOST_SKIP":
-                    await handle_host_skip(code, user_id, db)
+                    await handle_host_skip(code, user_id, payload, db)
+                elif event == "TRACK_DURATION":
+                    await handle_track_duration(code, user_id, payload, db)
                 elif event == "UPDATE_ROOM_SETTINGS":
                     await handle_update_room_settings(code, user_id, payload, db)
                 elif event == "KICK_PARTICIPANT":

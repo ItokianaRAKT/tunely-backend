@@ -8,12 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.routes.auth import router as auth_router
 from app.routes.playlists import router as playlist_router
 from app.routes.rooms import router as rooms_router
-from app.routes.ws import expire_idle_rooms_forever
+from app.routes.ws import expire_idle_rooms_forever, resume_advance_timers
 from app.routes.ws import router as ws_router
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    resume_advance_timers()
     expiry = asyncio.create_task(expire_idle_rooms_forever())
     yield
     expiry.cancel()
