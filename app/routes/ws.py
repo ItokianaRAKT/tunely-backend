@@ -144,12 +144,7 @@ def _is_room_member(db: Session, room: Room, user_id: str) -> bool:
     member = db.scalar(
         select(RoomMember).where(RoomMember.room_id == room.id, RoomMember.user_id == user_id)
     )
-    if member:
-        return True
-    has_track = db.scalar(
-        select(Track).where(Track.room_code == room.code, Track.proposed_by_user_id == user_id)
-    )
-    return has_track is not None
+    return member is not None
 
 
 async def broadcast_event(code: str, event: str, data: dict[str, Any] | None = None):
@@ -468,18 +463,7 @@ async def handle_update_room_settings(code: str, user_id: str, data: dict[str, A
             room.player_user_id = None
         else:
             target_id = str(player_user_id)
-            member = db.scalar(
-                select(RoomMember)
-                .where(RoomMember.room_id == room.id)
-                .where(RoomMember.user_id == target_id)
-            )
-            is_host_target = room.host_id == target_id
-            has_track = db.scalar(
-                select(Track)
-                .where(Track.room_code == code)
-                .where(Track.proposed_by_user_id == target_id)
-            )
-            if member or is_host_target or has_track:
+            if _is_room_member(db, room, target_id):
                 room.player_user_id = target_id
     db.commit()
     await broadcast_event(
@@ -559,12 +543,8 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
             .where(RoomMember.user_id == user.clerk_user_id)
         )
         is_host = room.host_id == user.clerk_user_id
-        has_track = db.scalar(
-            select(Track)
-            .where(Track.room_code == code)
-            .where(Track.proposed_by_user_id == user.clerk_user_id)
-        )
-        if not is_host and not membership and not has_track:
+        # Membership only: a kicked or departed user is out even if they proposed tracks.
+        if not is_host and not membership:
             await websocket.close(code=4003, reason="You are not in this room")
             return
 

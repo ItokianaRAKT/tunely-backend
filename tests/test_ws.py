@@ -333,3 +333,20 @@ def test_host_play_resumes_at_the_requested_position(client, auth_headers):
         sync = receive(host, "SYNC_PLAY")
         # Clients compute the position as (now - startAt): it must already be 60 s.
         assert abs((sync["serverTime"] - sync["startAt"]) / 1000 - 60) < 1
+
+
+def test_kicked_proposer_cannot_reconnect(client, auth_headers, second_user_headers):
+    code = create_room(client, auth_headers)["code"]
+    client.post(f"/rooms/{code}/join", headers=second_user_headers)
+    path = f"/rooms/{code}/ws"
+    with client.websocket_connect(path, subprotocols=[token_of(auth_headers)]) as host:
+        receive(host, "ROOM_STATE")
+        with client.websocket_connect(path, subprotocols=[token_of(second_user_headers)]) as guest:
+            receive(guest, "ROOM_STATE")
+            add_tracks(guest, "bbbbbbbbbbb")
+            host.send_text(
+                json.dumps({"event": "KICK_PARTICIPANT", "data": {"username": "seconduser"}})
+            )
+            receive(host, "participant_kicked")
+    # A page reload must not bring them back through the track they proposed.
+    assert close_code(client, path, [token_of(second_user_headers)]) == 4003

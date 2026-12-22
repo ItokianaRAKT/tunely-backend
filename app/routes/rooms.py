@@ -9,7 +9,6 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models.room import Room
 from app.models.room_member import RoomMember
-from app.models.track import Track
 from app.models.user import User
 from app.routes.ws import broadcast_event, room_state_payload
 from app.schemas.room import (
@@ -79,7 +78,7 @@ def get_room_participants(code: str, db: Session) -> list[RoomParticipant]:
 
 
 def verify_room_access(code: str, user: User, db: Session) -> Room:
-    """Verify the user is host, a persisted member, or a track proposer."""
+    """Verify the user is the host or a persisted member."""
     room = get_room_by_code(code, db)
 
     if room.host_id == user.clerk_user_id:
@@ -91,15 +90,6 @@ def verify_room_access(code: str, user: User, db: Session) -> Room:
         .where(RoomMember.user_id == user.clerk_user_id)
     )
     if member:
-        return room
-
-    # Rooms created before room_members existed still expose track proposers.
-    has_track = db.scalar(
-        select(Track)
-        .where(Track.room_code == code)
-        .where(Track.proposed_by_user_id == user.clerk_user_id)
-    )
-    if has_track:
         return room
 
     raise HTTPException(status_code=403, detail="You are not in this room")
@@ -254,13 +244,7 @@ async def transfer_host(
         .where(RoomMember.user_id == target_user.clerk_user_id)
     )
     if not member and room.host_id != target_user.clerk_user_id:
-        has_track = db.scalar(
-            select(Track)
-            .where(Track.room_code == code)
-            .where(Track.proposed_by_user_id == target_user.clerk_user_id)
-        )
-        if not has_track:
-            raise HTTPException(status_code=404, detail="Participant not found in this room")
+        raise HTTPException(status_code=404, detail="Participant not found in this room")
 
     if target_user.clerk_user_id == current_user.clerk_user_id:
         raise HTTPException(status_code=400, detail="You are already the host")
