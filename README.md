@@ -78,6 +78,16 @@ uvicorn app.main:app --reload              # development
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
+### Production
+
+- **Run a single worker** (no `--workers N`): connected sockets, skip votes and end-of-track
+  timers live in the process memory, so a second worker would split each room in two.
+- Set `CORS_ORIGINS` to the frontend's production origin, and point `CLERK_ISSUER` at the
+  Clerk **production** instance.
+- Run `alembic upgrade head` before starting a new version.
+- Rooms that nobody has opened for **7 days** are deleted, with their queue and votes, by a
+  sweep that runs at startup and then every hour.
+
 Docs: `http://127.0.0.1:8000/docs`.
 
 ## Testing
@@ -99,7 +109,9 @@ Authorization: Bearer <clerk-session-jwt>
 
 `GET /auth/me` returns the provisioned user for the current token. User creation and login happen in Clerk, not in this API.
 
-The WebSocket endpoint takes the same token as a query parameter: `WS /rooms/{code}/ws?token=<clerk-session-jwt>`.
+Users are created on their first request. Their `username` comes from the token's `username` (or `preferred_username`) claim; Clerk's default session token carries neither, so add it under *Sessions → Customize session token*, e.g. `{"username": "{{user.username}}", "email": "{{user.primary_email_address}}"}`. Without it, users get `user_<last 8 characters of their Clerk id>`.
+
+The WebSocket endpoint takes the same token, as described under [WebSocket events](#websocket-events).
 
 ## Endpoints
 
@@ -132,9 +144,11 @@ Playlists are private to their owner.
 
 Connect to `/rooms/{code}/ws` with the Clerk JWT as the WebSocket subprotocol (`new WebSocket(url, token)`); the server echoes it back. The socket is always accepted first, then closed with `4001` (missing or invalid token), `4004` (room not found), `4003` (not a member), `4403` (kicked) or `1011` (server error).
 
-Incoming: `HOST_PLAY`, `HOST_PAUSE`, `HOST_SEEK`, `HOST_SKIP`, `ADD_TRACK` / `PROPOSE_TRACK`, `REMOVE_TRACK`, `TOGGLE_VOTE` / `LIKE`, `UNLIKE` / `DISLIKE`, `VOTE_SKIP` / `SKIP`, `UPDATE_ROOM_SETTINGS`, `KICK_PARTICIPANT`.
+Incoming: `HOST_PLAY`, `HOST_PAUSE`, `HOST_SEEK`, `HOST_SKIP` (optional `trackId`: ignored unless that track is still playing), `TRACK_DURATION`, `ADD_TRACK` / `PROPOSE_TRACK`, `REMOVE_TRACK`, `TOGGLE_VOTE` / `LIKE`, `UNLIKE` / `DISLIKE`, `VOTE_SKIP` / `SKIP`, `UPDATE_ROOM_SETTINGS`, `KICK_PARTICIPANT`.
 
 Outgoing: `ROOM_STATE`, `ERROR` (sent only to the sender: `{action, code}`, e.g. `ADD_TRACK` with `TRACK_NOT_FOUND`, `DUPLICATE_TRACK`, `MISSING_TITLE`, `NOT_A_MEMBER`; any command that fails server-side answers `SERVER_ERROR` and keeps the socket open), `SYNC_PLAY`, `SYNC_PAUSE`, `track_added`, `track_removed`, `vote_changed`, `queue_updated`, `SKIP_VOTES_UPDATE`, `ROOM_SETTINGS_UPDATED`, `participant_joined`, `participant_left`, `participant_kicked`, `host_transferred`, `room_closed`.
+
+The server moves to the next track by itself when the current one ends (`startAt` + `durationSeconds`, plus 1.5 s). `durationSeconds` starts as the length sent with `ADD_TRACK`; the device that plays the audio (the host, or the room's `playerUserId`) reports the YouTube video's real length with `TRACK_DURATION {trackId, durationSeconds}`.
 
 `ROOM_STATE.participants` lists the people currently connected (several devices of one account count once), and the vote-skip majority is taken among them.
 
@@ -154,8 +168,8 @@ tunely-api/
 │   ├── routes/
 │   │   ├── auth.py          # /auth/me
 │   │   ├── playlists.py     # owner-scoped playlist CRUD
-│   │   ├── rooms.py         # rooms, queue, votes, skip
-│   │   └── ws.py            # WebSocket manager + handlers
+│   │   ├── rooms.py         # room lifecycle (create, join, leave, transfer, delete)
+│   │   └── ws.py            # WebSocket handlers, end-of-track timers, idle-room expiry
 │   ├── schemas/             # Pydantic request/response models
 │   └── services/            # Queue ordering + YouTube lookup
 ├── alembic/versions/        # Schema migrations
