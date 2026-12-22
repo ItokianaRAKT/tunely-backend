@@ -6,9 +6,10 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 load_dotenv()
 
-DATABASE_URL = (
-    os.getenv("DATABASE_URL")
-    or f"postgresql+psycopg://{os.getenv('DATABASE_USER')}:{os.getenv('DATABASE_PASSWORD')}@{os.getenv('DATABASE_HOST')}:{os.getenv('DATABASE_PORT')}/{os.getenv('DATABASE_NAME')}"
+DATABASE_URL = os.getenv("DATABASE_URL") or (
+    f"postgresql+psycopg://{os.getenv('DATABASE_USER')}:{os.getenv('DATABASE_PASSWORD')}"
+    f"@{os.getenv('DATABASE_HOST', 'localhost')}:{os.getenv('DATABASE_PORT', '5432')}"
+    f"/{os.getenv('DATABASE_NAME', 'tunely')}"
 )
 
 # Hosted Postgres drops idle connections: test each one before reuse.
