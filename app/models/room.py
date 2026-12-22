@@ -30,6 +30,10 @@ class Room(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # Last time someone joined or left the room's socket; idle rooms expire from it.
+    last_activity_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
     host: Mapped["User | None"] = relationship(foreign_keys=[host_id])
     tracks: Mapped[list["Track"]] = relationship(

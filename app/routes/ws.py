@@ -4,10 +4,11 @@ import logging
 import math
 import time
 from collections import defaultdict
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
@@ -24,6 +25,8 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_BYTES = 16 * 1024
+ROOM_TTL = timedelta(days=7)
+EXPIRY_SWEEP_SECONDS = 3600
 
 
 def as_float(value: Any, default: float) -> float:
@@ -551,6 +554,7 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
             membership = RoomMember(room_id=room.id, user_id=user.clerk_user_id, role="guest")
             db.add(membership)
         membership.role = "host" if is_host else membership.role
+        room.last_activity_at = func.now()
         db.commit()
 
         username = user.username
@@ -638,4 +642,40 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
             left = manager.disconnect(code, user_id, websocket)
         if left and username:
             await broadcast_event(code, "participant_left", {"username": username})
+        if user_id:
+            try:
+                # The 7-day expiry counts from the last time someone was in the room.
+                db.execute(
+                    update(Room).where(Room.code == code).values(last_activity_at=func.now())
+                )
+                db.commit()
+            except Exception:
+                logger.exception("Room %s activity update failed", code)
         db.close()
+
+
+def expire_idle_rooms(db: Session) -> list[str]:
+    """Delete rooms nobody has opened for ROOM_TTL; a room with a connected socket stays."""
+    cutoff = datetime.now(UTC) - ROOM_TTL
+    rooms = db.scalars(select(Room).where(Room.last_activity_at < cutoff)).all()
+    expired = [room for room in rooms if room.code not in manager.active_connections]
+    for room in expired:
+        db.delete(room)
+    db.commit()
+    return [room.code for room in expired]
+
+
+def _expire_idle_rooms_once() -> list[str]:
+    with SessionLocal() as db:
+        return expire_idle_rooms(db)
+
+
+async def expire_idle_rooms_forever() -> None:
+    while True:
+        try:
+            expired = await asyncio.to_thread(_expire_idle_rooms_once)
+            if expired:
+                logger.info("Expired %d idle rooms", len(expired))
+        except Exception:
+            logger.exception("Idle room expiry failed")
+        await asyncio.sleep(EXPIRY_SWEEP_SECONDS)
