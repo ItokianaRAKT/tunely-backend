@@ -1,20 +1,21 @@
-"""Add tracks.proposed_by_user_id and tracks.vote_count to databases migrated before 0003 was rewritten.
+"""Add tracks.proposed_by_user_id and vote_count to databases migrated before 0003's rewrite.
 
 Revision ID: 0006
 Revises: 0005
 Create Date: 2026-12-20 00:00:00.000000
 
 """
-from typing import Sequence, Union
 
-from alembic import op
+from collections.abc import Sequence
+
 import sqlalchemy as sa
 
+from alembic import op
 
 revision: str = "0006"
-down_revision: Union[str, Sequence[str], None] = "0005"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = "0005"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def _track_columns() -> set[str]:
@@ -26,7 +27,9 @@ def upgrade() -> None:
     existing = _track_columns()
     with op.batch_alter_table("tracks") as batch_op:
         if "proposed_by_user_id" not in existing:
-            batch_op.add_column(sa.Column("proposed_by_user_id", sa.String(length=64), nullable=True))
+            batch_op.add_column(
+                sa.Column("proposed_by_user_id", sa.String(length=64), nullable=True)
+            )
             batch_op.create_foreign_key(
                 "fk_tracks_proposed_by_user_id_users",
                 "users",

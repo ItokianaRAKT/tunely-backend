@@ -2,9 +2,10 @@ import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+from app.routes.auth import router as auth_router
 from app.routes.playlists import router as playlist_router
 from app.routes.rooms import router as rooms_router
-from app.routes.auth import router as auth_router
 from app.routes.ws import router as ws_router
 
 app = FastAPI(
@@ -14,12 +15,14 @@ app = FastAPI(
 )
 
 _cors_env = os.getenv("CORS_ORIGINS", "").strip()
-CORS_ORIGINS = [
-    origin.strip() for origin in _cors_env.split(",") if origin.strip()
-] if _cors_env else [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
+CORS_ORIGINS = (
+    [origin.strip() for origin in _cors_env.split(",") if origin.strip()]
+    if _cors_env
+    else [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
+)
 
 app.add_middleware(
     CORSMiddleware,

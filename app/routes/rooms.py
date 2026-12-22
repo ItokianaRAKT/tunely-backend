@@ -11,14 +11,16 @@ from app.models.room import Room
 from app.models.room_member import RoomMember
 from app.models.track import Track
 from app.models.user import User
+from app.routes.ws import broadcast_event, room_state_payload
 from app.schemas.room import (
     HostTransfer,
-    Room as RoomSchema,
     RoomCreate,
     RoomDetail,
     RoomParticipant,
 )
-from app.routes.ws import broadcast_event, room_state_payload
+from app.schemas.room import (
+    Room as RoomSchema,
+)
 
 router = APIRouter(
     prefix="/rooms",
@@ -69,9 +71,9 @@ def get_room_participants(code: str, db: Session) -> list[RoomParticipant]:
     if room.host_id and not any(p.user_id == room.host_id for p in participants):
         host = db.scalar(select(User).where(User.clerk_user_id == room.host_id))
         if host:
-            participants.insert(0, RoomParticipant(
-                username=host.username, role="host", user_id=host.clerk_user_id
-            ))
+            participants.insert(
+                0, RoomParticipant(username=host.username, role="host", user_id=host.clerk_user_id)
+            )
 
     return participants
 
@@ -122,9 +124,7 @@ def create_room(
     new_room = Room(name=room.name, code=code, is_active=True, host_id=current_user.clerk_user_id)
     db.add(new_room)
     db.flush()
-    db.add(RoomMember(
-        room_id=new_room.id, user_id=current_user.clerk_user_id, role="host"
-    ))
+    db.add(RoomMember(room_id=new_room.id, user_id=current_user.clerk_user_id, role="host"))
     db.commit()
     db.refresh(new_room)
     return new_room
@@ -195,11 +195,15 @@ async def join_room(
         role=role,
         user_id=current_user.clerk_user_id,
     )
-    await broadcast_event(code, "participant_joined", {
-        "username": participant.username,
-        "role": participant.role,
-        "userId": participant.user_id,
-    })
+    await broadcast_event(
+        code,
+        "participant_joined",
+        {
+            "username": participant.username,
+            "role": participant.role,
+            "userId": participant.user_id,
+        },
+    )
     return participant
 
 
@@ -279,10 +283,14 @@ async def transfer_host(
         user_id=target_user.clerk_user_id,
     )
 
-    await broadcast_event(code, "host_transferred", {
-        "username": target_user.username,
-        "role": "host",
-        "userId": target_user.clerk_user_id,
-    })
+    await broadcast_event(
+        code,
+        "host_transferred",
+        {
+            "username": target_user.username,
+            "role": "host",
+            "userId": target_user.clerk_user_id,
+        },
+    )
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
     return target_participant

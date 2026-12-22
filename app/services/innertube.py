@@ -71,7 +71,8 @@ def fetch_youtube_video_metadata(video_id: str) -> dict[str, Any]:
         "video_id": video_id,
         "title": payload.get("title") or "",
         "artist": payload.get("author_name") or "",
-        "artwork_url": payload.get("thumbnail_url") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+        "artwork_url": payload.get("thumbnail_url")
+        or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
         "duration_seconds": None,
     }
 
@@ -92,7 +93,9 @@ def resolve_track_metadata(
 
     details = fetch_youtube_video_metadata(video_id)
     normalized_title = (details.get("title") or title).strip() or title
-    normalized_artist = (details.get("artist") or artist or "Unknown artist").strip() or "Unknown artist"
+    normalized_artist = (
+        details.get("artist") or artist or "Unknown artist"
+    ).strip() or "Unknown artist"
 
     duration = details.get("duration_seconds")
     if duration is None:

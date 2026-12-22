@@ -5,16 +5,17 @@ Revises: None
 Create Date: 2026-11-15 00:00:00.000000
 
 """
-from typing import Sequence, Union
 
-from alembic import op
+from collections.abc import Sequence
+
 import sqlalchemy as sa
 
+from alembic import op
 
 revision: str = "0003"
-down_revision: Union[str, Sequence[str], None] = None
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = None
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
@@ -82,7 +83,9 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(["room_code"], ["rooms.code"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["added_by_user_id"], ["users.clerk_user_id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["proposed_by_user_id"], ["users.clerk_user_id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(
+            ["proposed_by_user_id"], ["users.clerk_user_id"], ondelete="SET NULL"
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(op.f("ix_tracks_room_code"), "tracks", ["room_code"], unique=False)

@@ -3,8 +3,8 @@ import json
 import logging
 import math
 import time
-from typing import Any
 from collections import defaultdict
+from typing import Any
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
@@ -96,9 +96,7 @@ def serialize_track(track: Track, db: Session) -> dict[str, Any]:
 
 
 def get_current_track_payload(room: Room, db: Session) -> dict[str, Any] | None:
-    track = db.scalar(
-        select(Track).where(Track.room_code == room.code, Track.status == "playing")
-    )
+    track = db.scalar(select(Track).where(Track.room_code == room.code, Track.status == "playing"))
     if track is None:
         return None
     return serialize_track(track, db)
@@ -170,13 +168,10 @@ async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Se
     track = None
     track_id = data.get("trackId")
     if track_id:
-        track = db.scalar(
-            select(Track).where(Track.id == str(track_id), Track.room_code == code)
-        )
+        track = db.scalar(select(Track).where(Track.id == str(track_id), Track.room_code == code))
     if track is None and data.get("videoId"):
         track = db.scalar(
-            select(Track)
-            .where(Track.room_code == code, Track.video_id == str(data.get("videoId")))
+            select(Track).where(Track.room_code == code, Track.video_id == str(data.get("videoId")))
         )
     if track is not None:
         if track.status != "playing":
@@ -194,11 +189,15 @@ async def handle_host_play(code: str, user_id: str, data: dict[str, Any], db: Se
     room.start_at = now_ms() - int(position * 1000)
     room.paused_at_position = position
     db.commit()
-    await broadcast_event(code, "SYNC_PLAY", {
-        "videoId": data.get("videoId") or (track.video_id if track else None) or "",
-        "startAt": room.start_at,
-        "pausedAtPosition": room.paused_at_position,
-    })
+    await broadcast_event(
+        code,
+        "SYNC_PLAY",
+        {
+            "videoId": data.get("videoId") or (track.video_id if track else None) or "",
+            "startAt": room.start_at,
+            "pausedAtPosition": room.paused_at_position,
+        },
+    )
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -207,9 +206,7 @@ async def handle_host_pause(code: str, user_id: str, data: dict[str, Any], db: S
     if room is None or room.host_id != user_id:
         return
     room.is_playing = False
-    room.paused_at_position = as_float(
-        data.get("pausedAtPosition"), room.paused_at_position
-    )
+    room.paused_at_position = as_float(data.get("pausedAtPosition"), room.paused_at_position)
     db.commit()
     await broadcast_event(code, "SYNC_PAUSE", {"pausedAtPosition": room.paused_at_position})
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
@@ -226,11 +223,15 @@ async def handle_host_seek(code: str, user_id: str, data: dict[str, Any], db: Se
         room.start_at = now_ms() - int(position * 1000)
         db.commit()
         current = get_current_track_payload(room, db)
-        await broadcast_event(code, "SYNC_PLAY", {
-            "videoId": (current or {}).get("videoId") or "",
-            "startAt": room.start_at,
-            "pausedAtPosition": 0.0,
-        })
+        await broadcast_event(
+            code,
+            "SYNC_PLAY",
+            {
+                "videoId": (current or {}).get("videoId") or "",
+                "startAt": room.start_at,
+                "pausedAtPosition": 0.0,
+            },
+        )
     else:
         room.paused_at_position = position
         db.commit()
@@ -238,7 +239,9 @@ async def handle_host_seek(code: str, user_id: str, data: dict[str, Any], db: Se
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
-async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Session) -> str | None:
+async def handle_add_track(
+    code: str, user_id: str, data: dict[str, Any], db: Session
+) -> str | None:
     """Add a track; return an error code for the sender when it is refused."""
     room = db.scalar(select(Room).where(Room.code == code))
     if room is None or not _is_room_member(db, room, user_id):
@@ -281,7 +284,11 @@ async def handle_add_track(code: str, user_id: str, data: dict[str, Any], db: Se
     db.commit()
     db.refresh(track)
     await broadcast_event(code, "track_added", serialize_track(track, db))
-    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]})
+    await broadcast_event(
+        code,
+        "queue_updated",
+        {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]},
+    )
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
     return None
 
@@ -306,7 +313,11 @@ async def handle_remove_track(code: str, user_id: str, data: dict[str, Any], db:
     db.delete(track)
     db.commit()
     await broadcast_event(code, "track_removed", {"trackId": track_id})
-    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]})
+    await broadcast_event(
+        code,
+        "queue_updated",
+        {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]},
+    )
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -333,11 +344,15 @@ async def handle_host_skip(code: str, user_id: str, db: Session):
         room.start_at = now_ms()
         room.paused_at_position = 0.0
         db.commit()
-        await broadcast_event(code, "SYNC_PLAY", {
-            "videoId": next_track.video_id or next_track.youtube_id or "",
-            "startAt": room.start_at,
-            "pausedAtPosition": 0.0,
-        })
+        await broadcast_event(
+            code,
+            "SYNC_PLAY",
+            {
+                "videoId": next_track.video_id or next_track.youtube_id or "",
+                "startAt": room.start_at,
+                "pausedAtPosition": 0.0,
+            },
+        )
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -370,13 +385,21 @@ async def handle_toggle_vote(code: str, user_id: str, data: dict[str, Any], db: 
         db.add(Vote(user_id=user_id, track_id=str(track_id), value=value))
         track.vote_count += value
     db.commit()
-    await broadcast_event(code, "vote_changed", {
-        "trackId": track_id,
-        "voteCount": track.vote_count,
-        "value": value,
-        "userId": user_id,
-    })
-    await broadcast_event(code, "queue_updated", {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]})
+    await broadcast_event(
+        code,
+        "vote_changed",
+        {
+            "trackId": track_id,
+            "voteCount": track.vote_count,
+            "value": value,
+            "userId": user_id,
+        },
+    )
+    await broadcast_event(
+        code,
+        "queue_updated",
+        {"queue": [serialize_track(t, db) for t in get_room_queue(db, room.code)]},
+    )
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -395,9 +418,7 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
         return
     required = max(1, math.ceil(len(online) * 0.5))
     _vote_skip_state[code] &= online
-    current = db.scalar(
-        select(Track).where(Track.room_code == code, Track.status == "playing")
-    )
+    current = db.scalar(select(Track).where(Track.room_code == code, Track.status == "playing"))
     waiting = get_queue(db, code)
     next_track = waiting[0] if waiting else None
 
@@ -414,11 +435,15 @@ async def handle_vote_skip(code: str, user_id: str, db: Session):
             room.start_at = now_ms()
             room.paused_at_position = 0.0
             db.commit()
-            await broadcast_event(code, "SYNC_PLAY", {
-                "videoId": next_track.video_id or next_track.youtube_id or "",
-                "startAt": room.start_at,
-                "pausedAtPosition": 0.0,
-            })
+            await broadcast_event(
+                code,
+                "SYNC_PLAY",
+                {
+                    "videoId": next_track.video_id or next_track.youtube_id or "",
+                    "startAt": room.start_at,
+                    "pausedAtPosition": 0.0,
+                },
+            )
         else:
             room.is_playing = False
             room.start_at = None
@@ -457,7 +482,9 @@ async def handle_update_room_settings(code: str, user_id: str, data: dict[str, A
             if member or is_host_target or has_track:
                 room.player_user_id = target_id
     db.commit()
-    await broadcast_event(code, "ROOM_SETTINGS_UPDATED", {"mode": room.mode, "playerUserId": room.player_user_id})
+    await broadcast_event(
+        code, "ROOM_SETTINGS_UPDATED", {"mode": room.mode, "playerUserId": room.player_user_id}
+    )
     await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
 
 
@@ -542,9 +569,7 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
             return
 
         if membership is None:
-            membership = RoomMember(
-                room_id=room.id, user_id=user.clerk_user_id, role="guest"
-            )
+            membership = RoomMember(room_id=room.id, user_id=user.clerk_user_id, role="guest")
             db.add(membership)
         membership.role = "host" if is_host else membership.role
         db.commit()
@@ -553,8 +578,12 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
         user_id = user.clerk_user_id
         role = "host" if is_host else "guest"
         manager.connect(websocket, code, user_id)
-        await broadcast_event(code, "participant_joined", {"username": username, "role": role, "userId": user_id})
-        await websocket.send_text(json.dumps({"event": "ROOM_STATE", "data": room_state_payload(room, db)}))
+        await broadcast_event(
+            code, "participant_joined", {"username": username, "role": role, "userId": user_id}
+        )
+        await websocket.send_text(
+            json.dumps({"event": "ROOM_STATE", "data": room_state_payload(room, db)})
+        )
         # Between messages the session must hold no connection and no cached rows:
         # a socket lives for hours, and other sessions change the room meanwhile.
         db.close()
@@ -606,10 +635,14 @@ async def websocket_endpoint(websocket: WebSocket, code: str, token: str | None 
                 logger.exception("Room %s command %s failed", code, event)
                 error = "SERVER_ERROR"
             if error:
-                await websocket.send_text(json.dumps({
-                    "event": "ERROR",
-                    "data": {"action": event, "code": error, "serverTime": now_ms()},
-                }))
+                await websocket.send_text(
+                    json.dumps(
+                        {
+                            "event": "ERROR",
+                            "data": {"action": event, "code": error, "serverTime": now_ms()},
+                        }
+                    )
+                )
             db.close()
     except WebSocketDisconnect:
         pass

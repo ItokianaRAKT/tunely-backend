@@ -1,9 +1,9 @@
 import os
 import sys
 import tempfile
-import jwt
 import time
-from functools import lru_cache
+
+import jwt
 
 TEST_DB_PATH = os.path.join(tempfile.gettempdir(), "tunely_test.db")
 if os.path.exists(TEST_DB_PATH):
@@ -15,13 +15,14 @@ os.environ["CLERK_AUDIENCE"] = "test-audience"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
-from fastapi.testclient import TestClient
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database import Base, SessionLocal, engine, get_db
+from app.deps import get_current_user
 from app.main import app
 from app.models import (  # noqa: F401
     Playlist,
@@ -31,8 +32,6 @@ from app.models import (  # noqa: F401
     User,
     Vote,
 )
-from app.deps import get_current_user
-
 
 # Valid test RSA private key (PKCS#8 format)
 TEST_PRIVATE_KEY = """-----BEGIN PRIVATE KEY-----
@@ -66,7 +65,9 @@ ss1kHL76NvaQijn4N8fqwpy/
 """
 
 
-def create_test_token(clerk_user_id: str, username: str = "testuser", email: str = "test@example.com") -> str:
+def create_test_token(
+    clerk_user_id: str, username: str = "testuser", email: str = "test@example.com"
+) -> str:
     """Create a test Clerk-compatible JWT token."""
     payload = {
         "sub": clerk_user_id,
@@ -105,7 +106,7 @@ def get_test_current_user(
     try:
         payload = decode_test_token(credentials.credentials)
     except Exception:
-        raise credentials_exception
+        raise credentials_exception from None
 
     clerk_user_id = str(payload.get("sub") or "")
     if not clerk_user_id:

@@ -1,4 +1,4 @@
-from tests.conftest import auth_headers, create_room, test_user, second_user, second_user_headers
+from tests.conftest import create_room
 
 
 def test_create_room_makes_host(client, auth_headers, test_user):
@@ -47,14 +47,20 @@ def test_join_unknown_room_returns_404(client, auth_headers):
     assert client.post("/rooms/NOPE9/join", headers=auth_headers).status_code == 404
 
 
-def test_join_inactive_room_returns_400(client, auth_headers, test_user, second_user, second_user_headers):
+def test_join_inactive_room_returns_400(
+    client, auth_headers, test_user, second_user, second_user_headers
+):
     room = create_room(client, auth_headers)
     # Delete the room to make it inactive
     client.delete(f"/rooms/{room['code']}", headers=auth_headers)
-    assert client.post(f"/rooms/{room['code']}/join", headers=second_user_headers).status_code == 404
+    assert (
+        client.post(f"/rooms/{room['code']}/join", headers=second_user_headers).status_code == 404
+    )
 
 
-def test_delete_room_only_for_host(client, auth_headers, test_user, second_user, second_user_headers):
+def test_delete_room_only_for_host(
+    client, auth_headers, test_user, second_user, second_user_headers
+):
     room = create_room(client, auth_headers)
     client.post(f"/rooms/{room['code']}/join", headers=second_user_headers)
 

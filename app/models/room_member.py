@@ -11,9 +11,7 @@ if False:  # pragma: no cover
 
 class RoomMember(Base):
     __tablename__ = "room_members"
-    __table_args__ = (
-        UniqueConstraint("room_id", "user_id", name="uq_room_member_room_user"),
-    )
+    __table_args__ = (UniqueConstraint("room_id", "user_id", name="uq_room_member_room_user"),)
 
     room_id: Mapped[int] = mapped_column(
         ForeignKey("rooms.id", ondelete="CASCADE"), primary_key=True

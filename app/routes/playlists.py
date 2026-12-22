@@ -5,14 +5,14 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_user
 from app.models.playlist import Playlist as PlaylistModel
-from app.models.track import Track as TrackModel
 from app.models.playlist_track import PlaylistTrack
+from app.models.track import Track as TrackModel
 from app.models.user import User
 from app.schemas.playlist import (
-    PlaylistCreate,
     Playlist,
-    TrackCreate,
+    PlaylistCreate,
     Track,
+    TrackCreate,
 )
 
 router = APIRouter(
@@ -21,9 +21,7 @@ router = APIRouter(
 )
 
 
-def get_owned_playlist(
-    playlist_id: int, user: User, db: Session
-) -> PlaylistModel:
+def get_owned_playlist(playlist_id: int, user: User, db: Session) -> PlaylistModel:
     playlist = db.scalar(
         select(PlaylistModel)
         .where(PlaylistModel.id == playlist_id)
@@ -132,17 +130,20 @@ def add_track_to_playlist(
     if already_in:
         raise HTTPException(status_code=409, detail="Track already in playlist")
 
-    next_pos = db.scalar(
-        select(func.max(PlaylistTrack.position)).where(
-            PlaylistTrack.playlist_id == playlist_id
+    next_pos = (
+        db.scalar(
+            select(func.max(PlaylistTrack.position)).where(PlaylistTrack.playlist_id == playlist_id)
         )
-    ) or 0
+        or 0
+    )
 
-    db.add(PlaylistTrack(
-        playlist_id=playlist_id,
-        track_id=track_obj.id,
-        position=next_pos + 1,
-    ))
+    db.add(
+        PlaylistTrack(
+            playlist_id=playlist_id,
+            track_id=track_obj.id,
+            position=next_pos + 1,
+        )
+    )
     db.commit()
     db.refresh(track_obj)
     return track_obj

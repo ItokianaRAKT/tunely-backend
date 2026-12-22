@@ -3,9 +3,9 @@ from __future__ import annotations
 import os
 from logging.config import fileConfig
 
-from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from alembic import context
 from app.database import Base
 from app.models import *  # noqa: F401,F403
 
@@ -19,7 +19,8 @@ config.set_main_option(
     os.getenv("DATABASE_URL")
     or (
         f"postgresql+psycopg://{os.getenv('DATABASE_USER')}:{os.getenv('DATABASE_PASSWORD')}"
-        f"@{os.getenv('DATABASE_HOST', 'localhost')}:{os.getenv('DATABASE_PORT', '5432')}/{os.getenv('DATABASE_NAME', 'tunely')}"
+        f"@{os.getenv('DATABASE_HOST', 'localhost')}:{os.getenv('DATABASE_PORT', '5432')}"
+        f"/{os.getenv('DATABASE_NAME', 'tunely')}"
     ),
 )
 

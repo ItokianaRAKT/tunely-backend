@@ -1,5 +1,3 @@
-from typing import Optional
-
 from pydantic import BaseModel, ConfigDict
 
 
@@ -8,7 +6,7 @@ class RoomParticipant(BaseModel):
 
     username: str
     role: str
-    user_id: Optional[str] = None
+    user_id: str | None = None
 
 
 class RoomCreate(BaseModel):
@@ -26,11 +24,11 @@ class Room(BaseModel):
     name: str
     code: str
     is_active: bool
-    host_id: Optional[str] = None
-    player_user_id: Optional[str] = None
+    host_id: str | None = None
+    player_user_id: str | None = None
     mode: str
     is_playing: bool
-    start_at: Optional[int] = None
+    start_at: int | None = None
     paused_at_position: float
 
 

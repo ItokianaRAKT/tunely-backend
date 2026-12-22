@@ -1,4 +1,4 @@
-from app.database import engine, Base
+from app.database import Base, engine
 from app.models import (  # noqa: F401
     Playlist,
     PlaylistTrack,

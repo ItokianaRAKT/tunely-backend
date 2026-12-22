@@ -12,9 +12,7 @@ if False:  # pragma: no cover
 
 class Vote(Base):
     __tablename__ = "votes"
-    __table_args__ = (
-        UniqueConstraint("user_id", "track_id", name="uq_vote_user_track"),
-    )
+    __table_args__ = (UniqueConstraint("user_id", "track_id", name="uq_vote_user_track"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(

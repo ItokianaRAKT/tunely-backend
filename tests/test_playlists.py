@@ -1,6 +1,3 @@
-from tests.conftest import auth_headers, second_user_headers
-
-
 def test_create_and_get_playlist(client, auth_headers):
     created = client.post(
         "/playlists/", json={"name": "Chill", "description": "Relax"}, headers=auth_headers
@@ -27,12 +24,14 @@ def test_list_playlists_is_scoped_to_owner(client, auth_headers, second_user_hea
 
 
 def test_other_user_cannot_read_or_delete_playlist(client, auth_headers, second_user_headers):
-    playlist_id = client.post(
-        "/playlists/", json={"name": "Private"}, headers=auth_headers
-    ).json()["id"]
+    playlist_id = client.post("/playlists/", json={"name": "Private"}, headers=auth_headers).json()[
+        "id"
+    ]
 
     assert client.get(f"/playlists/{playlist_id}", headers=second_user_headers).status_code == 404
-    assert client.delete(f"/playlists/{playlist_id}", headers=second_user_headers).status_code == 404
+    assert (
+        client.delete(f"/playlists/{playlist_id}", headers=second_user_headers).status_code == 404
+    )
     assert client.delete(f"/playlists/{playlist_id}", headers=auth_headers).status_code == 200
 
 
@@ -42,18 +41,16 @@ def test_get_missing_playlist_returns_404(client, auth_headers):
 
 
 def test_delete_playlist(client, auth_headers):
-    created = client.post(
-        "/playlists/", json={"name": "ToDelete"}, headers=auth_headers
-    ).json()
+    created = client.post("/playlists/", json={"name": "ToDelete"}, headers=auth_headers).json()
     response = client.delete(f"/playlists/{created['id']}", headers=auth_headers)
     assert response.status_code == 200
     assert client.get(f"/playlists/{created['id']}", headers=auth_headers).status_code == 404
 
 
 def test_add_and_list_tracks(client, auth_headers):
-    playlist_id = client.post(
-        "/playlists/", json={"name": "Mix"}, headers=auth_headers
-    ).json()["id"]
+    playlist_id = client.post("/playlists/", json={"name": "Mix"}, headers=auth_headers).json()[
+        "id"
+    ]
 
     track = client.post(
         f"/playlists/{playlist_id}/tracks",
@@ -73,16 +70,22 @@ def test_add_and_list_tracks(client, auth_headers):
 
 
 def test_add_duplicate_track_returns_409(client, auth_headers):
-    playlist_id = client.post(
-        "/playlists/", json={"name": "Dup"}, headers=auth_headers
-    ).json()["id"]
+    playlist_id = client.post("/playlists/", json={"name": "Dup"}, headers=auth_headers).json()[
+        "id"
+    ]
     payload = {"title": "Blinding Lights", "artist": "The Weeknd", "youtube_id": "4NRXx6U8ABQ"}
-    assert client.post(
-        f"/playlists/{playlist_id}/tracks", json=payload, headers=auth_headers
-    ).status_code == 201
-    assert client.post(
-        f"/playlists/{playlist_id}/tracks", json=payload, headers=auth_headers
-    ).status_code == 409
+    assert (
+        client.post(
+            f"/playlists/{playlist_id}/tracks", json=payload, headers=auth_headers
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/playlists/{playlist_id}/tracks", json=payload, headers=auth_headers
+        ).status_code
+        == 409
+    )
 
 
 def test_room_track_is_not_reused_by_playlist(client, auth_headers):
@@ -94,9 +97,9 @@ def test_room_track_is_not_reused_by_playlist(client, auth_headers):
         json={"title": "Room song", "artist": "A", "youtube_id": "ROOM123"},
         headers=auth_headers,
     )
-    playlist_id = client.post(
-        "/playlists/", json={"name": "Own"}, headers=auth_headers
-    ).json()["id"]
+    playlist_id = client.post("/playlists/", json={"name": "Own"}, headers=auth_headers).json()[
+        "id"
+    ]
 
     added = client.post(
         f"/playlists/{playlist_id}/tracks",
@@ -118,9 +121,9 @@ def test_cors_header_present_for_origin(client, auth_headers):
 
 
 def test_remove_track_keeps_positions_contiguous(client, auth_headers):
-    playlist_id = client.post(
-        "/playlists/", json={"name": "Order"}, headers=auth_headers
-    ).json()["id"]
+    playlist_id = client.post("/playlists/", json={"name": "Order"}, headers=auth_headers).json()[
+        "id"
+    ]
     ids = []
     for i, yid in enumerate(("AAA", "BBB", "CCC")):
         track = client.post(
@@ -130,9 +133,7 @@ def test_remove_track_keeps_positions_contiguous(client, auth_headers):
         ).json()
         ids.append(track["id"])
 
-    response = client.delete(
-        f"/playlists/{playlist_id}/tracks/{ids[1]}", headers=auth_headers
-    )
+    response = client.delete(f"/playlists/{playlist_id}/tracks/{ids[1]}", headers=auth_headers)
     assert response.status_code == 200
 
     tracks = client.get(f"/playlists/{playlist_id}/tracks", headers=auth_headers).json()
