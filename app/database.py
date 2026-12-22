@@ -11,7 +11,8 @@ DATABASE_URL = (
     or f"postgresql+psycopg://{os.getenv('DATABASE_USER')}:{os.getenv('DATABASE_PASSWORD')}@{os.getenv('DATABASE_HOST')}:{os.getenv('DATABASE_PORT')}/{os.getenv('DATABASE_NAME')}"
 )
 
-engine = create_engine(DATABASE_URL)
+# Hosted Postgres drops idle connections: test each one before reuse.
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 
 
 class Base(DeclarativeBase):
