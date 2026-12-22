@@ -1,7 +1,7 @@
 import secrets
 import string
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -145,9 +145,12 @@ def get_room(
     )
 
 
+# Lifecycle routes are sync (run in the threadpool, so DB calls never block the
+# sockets' event loop); their broadcasts go out as background tasks on the loop.
 @router.delete("/{code}")
-async def delete_room(
+def delete_room(
     code: str,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -155,13 +158,14 @@ async def delete_room(
 
     db.delete(room)
     db.commit()
-    await broadcast_event(code, "room_closed", {"code": code})
+    background.add_task(broadcast_event, code, "room_closed", {"code": code})
     return {"message": "Room deleted", "code": code}
 
 
 @router.post("/{code}/join", response_model=RoomParticipant, status_code=201)
-async def join_room(
+def join_room(
     code: str,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -185,7 +189,8 @@ async def join_room(
         role=role,
         user_id=current_user.clerk_user_id,
     )
-    await broadcast_event(
+    background.add_task(
+        broadcast_event,
         code,
         "participant_joined",
         {
@@ -198,8 +203,9 @@ async def join_room(
 
 
 @router.post("/{code}/leave")
-async def leave_room(
+def leave_room(
     code: str,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -221,14 +227,15 @@ async def leave_room(
         db.commit()
 
     username = current_user.username
-    await broadcast_event(code, "participant_left", {"username": username})
+    background.add_task(broadcast_event, code, "participant_left", {"username": username})
     return {"message": "Left room", "code": code}
 
 
 @router.post("/{code}/transfer", response_model=RoomParticipant)
-async def transfer_host(
+def transfer_host(
     code: str,
     payload: HostTransfer,
+    background: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -267,7 +274,8 @@ async def transfer_host(
         user_id=target_user.clerk_user_id,
     )
 
-    await broadcast_event(
+    background.add_task(
+        broadcast_event,
         code,
         "host_transferred",
         {
@@ -276,5 +284,5 @@ async def transfer_host(
             "userId": target_user.clerk_user_id,
         },
     )
-    await broadcast_event(code, "ROOM_STATE", room_state_payload(room, db))
+    background.add_task(broadcast_event, code, "ROOM_STATE", room_state_payload(room, db))
     return target_participant
